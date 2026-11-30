@@ -68,14 +68,18 @@
     </style>
 @php
     $dbModulesJson = isset($modules) ? $modules->map(function($m) {
-        $shelf = 'elektrostatis';
-        $catLower = strtolower($m->category);
-        if (str_contains($catLower, 'dinamika') || str_contains($catLower, 'gerak') || str_contains($catLower, 'newton')) {
-            $shelf = 'dinamika';
-        } elseif (str_contains($catLower, 'fluida') || str_contains($catLower, 'termo') || str_contains($catLower, 'kalor')) {
-            $shelf = 'fluida';
-        } elseif (str_contains($catLower, 'gelombang') || str_contains($catLower, 'optik') || str_contains($catLower, 'bunyi')) {
-            $shelf = 'gelombang';
+        $shelf = $m->shelf;
+        if (!$shelf) {
+            $catLower = strtolower($m->category);
+            if (str_contains($catLower, 'dinamika') || str_contains($catLower, 'gerak') || str_contains($catLower, 'newton')) {
+                $shelf = 'dinamika';
+            } elseif (str_contains($catLower, 'fluida') || str_contains($catLower, 'termo') || str_contains($catLower, 'kalor')) {
+                $shelf = 'fluida';
+            } elseif (str_contains($catLower, 'gelombang') || str_contains($catLower, 'optik') || str_contains($catLower, 'bunyi')) {
+                $shelf = 'gelombang';
+            } else {
+                $shelf = 'elektrostatis';
+            }
         }
         
         $filePathUrl = null;
@@ -93,6 +97,7 @@
             'shelf' => $shelf,
             'category' => strtoupper($m->category),
             'title' => $m->title,
+            'order' => $m->order ?? 1,
             'xpEarned' => 0,
             'xpTotal' => 50,
             'progress' => 0,
@@ -100,19 +105,25 @@
             'isCompleted' => false,
             'locked' => false,
             'summary' => $m->summary,
+            'cp' => $m->cp,
+            'tp' => $m->tp,
+            'pretest_questions' => $m->pretest_questions,
+            'posttest_questions' => $m->posttest_questions,
             'formula' => $m->formula_highlight ?: 'Hukum Fisika Fundamental',
             'videoUrl' => $videoUrlResolved,
             'video_url' => $videoUrlResolved,
             'filePath' => $filePathUrl,
             'file_path' => $filePathUrl,
-            'type' => 'materi',
+            'phet_url' => $m->phet_url ?: 'https://phet.colorado.edu/sims/html/coulombs-law/latest/coulombs-law_all.html',
+            'type' => $m->type ?: 'coulomb',
             'steps' => [
                 ['name' => '1. PRETES', 'icon' => '📝', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500'],
                 ['name' => '2. MATERI', 'icon' => '📖', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500'],
                 ['name' => '3. VIDEO', 'icon' => '🎬', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500'],
-                ['name' => '4. LATIHAN SOAL', 'icon' => '✍️', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500'],
-                ['name' => '5. POSTES', 'icon' => '🎯', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500'],
-                ['name' => '6. RANGKUMAN', 'icon' => '📌', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500']
+                ['name' => '4. LAB PhET', 'icon' => '🧪', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-indigo-50 text-indigo-700'],
+                ['name' => '5. LATIHAN SOAL', 'icon' => '✍️', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500'],
+                ['name' => '6. POSTES', 'icon' => '🎯', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500'],
+                ['name' => '7. RANGKUMAN', 'icon' => '📌', 'status' => 'BELUM', 'isDone' => false, 'badgeClass' => 'bg-slate-100 text-slate-500']
             ]
         ];
     }) : collect([]);
@@ -131,9 +142,10 @@ function dashboardApp() {
                 if (existingIdx !== -1) {
                     this.modulesData[existingIdx] = { ...this.modulesData[existingIdx], ...dbMod };
                 } else {
-                    this.modulesData.unshift(dbMod);
+                    this.modulesData.push(dbMod);
                 }
             });
+            this.modulesData.sort((a, b) => (a.order || 0) - (b.order || 0));
             this.shelves.forEach(shelf => {
                 const count = this.modulesData.filter(m => m.shelf === shelf.id).length;
                 if (count > 0) {
@@ -4050,6 +4062,44 @@ function dashboardApp() {
         document.body.removeChild(link);
         URL.revokeObjectURL(url);
     },
+    showConsultationModal: false,
+    studentConsultations: {!! json_encode($myConsultations ?? []) !!},
+    newConsultationTopic: 'Gaya Coulomb & Elektrostatika',
+    newConsultationText: '',
+    isSubmittingConsultation: false,
+    async submitStudentConsultation() {
+        if (!this.newConsultationText.trim()) {
+            alert('Mohon ketikkan pertanyaan PR yang ingin ditanyakan.');
+            return;
+        }
+        this.isSubmittingConsultation = true;
+        try {
+            const res = await fetch('/student/consultations', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                    'Accept': 'application/json'
+                },
+                body: JSON.stringify({
+                    topic: this.newConsultationTopic,
+                    question_text: this.newConsultationText
+                })
+            });
+            const data = await res.json();
+            this.isSubmittingConsultation = false;
+            if (data.success) {
+                this.studentConsultations.unshift(data.consultation);
+                this.newConsultationText = '';
+                alert(data.message);
+            } else {
+                alert(data.message || 'Gagal mengirim pertanyaan.');
+            }
+        } catch(e) {
+            this.isSubmittingConsultation = false;
+            alert('Terjadi kesalahan jaringan.');
+        }
+    },
     searchQuery: '',
     selectedCategory: 'all',
     selectedShelf: null, // null = Tampilan Rak Kategori; 'elektrostatis' = Masuk ke detail materi elektrostatis
@@ -4332,7 +4382,13 @@ function dashboardApp() {
         this.examState.isSubmitted = false;
         this.examState.userAnswers = {};
         this.examState.flaggedQuestions = {};
-        this.examState.questions = this.getPretestQuestions(mod.id);
+        if (type === 'pretest' && mod.pretest_questions && mod.pretest_questions.length > 0) {
+            this.examState.questions = JSON.parse(JSON.stringify(mod.pretest_questions));
+        } else if (type === 'posttest' && mod.posttest_questions && mod.posttest_questions.length > 0) {
+            this.examState.questions = JSON.parse(JSON.stringify(mod.posttest_questions));
+        } else {
+            this.examState.questions = this.getPretestQuestions(mod.id);
+        }
 
         if (this.examState.timerInterval) {
             clearInterval(this.examState.timerInterval);
@@ -6503,8 +6559,23 @@ function dashboardApp() {
             </a>
         </div>
 
-        <!-- Right: Student Profile Chip -->
+        <!-- Right: Tanya Tentor Button + Student Profile Chip -->
         <div class="flex items-center gap-3">
+            <!-- Tanya Tentor Quick Button -->
+            <button 
+                type="button"
+                @click="showConsultationModal = true"
+                class="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-[#E9B65F] hover:from-amber-600 hover:to-[#dfaa52] text-[#173F70] font-black text-xs shadow-xs transition active:scale-95 cursor-pointer"
+                title="Tanya Soal Sulit atau PR ke Tentor Fisika"
+            >
+                <span>💬</span>
+                <span>Tanya PR Tentor</span>
+                <span 
+                    x-show="studentConsultations.filter(c => c.status === 'answered').length > 0"
+                    class="w-2 h-2 rounded-full bg-emerald-600 animate-ping"
+                ></span>
+            </button>
+
             <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#173F70] text-[#E9B65F] font-black flex items-center justify-center text-xs sm:text-sm shadow-xs border-2 border-[#173F70]/20">
                 {{ strtoupper(substr(Auth::user()->name, 0, 2)) }}
 
@@ -6535,6 +6606,52 @@ function dashboardApp() {
         </div>
 
     </header>
+
+    @if(isset($activeLiveSession) && $activeLiveSession && $activeLiveSession->is_active)
+    <!-- BANNER LIVE CLASS & PRESENSI SISWA -->
+    <div class="w-full bg-gradient-to-r from-rose-600 via-rose-700 to-indigo-900 text-white px-4 py-2.5 sm:px-6 shadow-md flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0 z-30">
+        <div class="flex items-center gap-3">
+            <span class="w-3 h-3 rounded-full bg-white animate-ping"></span>
+            <div>
+                <span class="font-black text-xs uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded text-[#E9B65F]">🔴 KELAS LIVE FISIKA SEDANG BERLANGSUNG</span>
+                <span class="font-bold text-xs sm:text-sm ml-2">{{ $activeLiveSession->title }} ({{ $activeLiveSession->session_time }})</span>
+            </div>
+        </div>
+        <div class="flex items-center gap-2" x-data="{ code: '', isChecking: false }">
+            <input 
+                type="text" 
+                x-model="code"
+                placeholder="Kode Presensi..."
+                maxlength="6"
+                class="w-32 px-3 py-1.5 rounded-xl bg-white/20 placeholder-white/60 text-white font-mono font-black text-xs text-center border border-white/30 outline-hidden"
+            />
+            <button 
+                type="button"
+                @click="
+                    if(!code.trim()) { alert('Mohon masukkan kode presensi 4-digit dari guru.'); return; }
+                    isChecking = true;
+                    fetch('/student/live/check-in', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': '{{ csrf_token() }}', 'Accept': 'application/json' },
+                        body: JSON.stringify({ session_id: {{ $activeLiveSession->id }}, attendance_code: code })
+                    }).then(r => r.json()).then(d => {
+                        isChecking = false;
+                        if(d.success) {
+                            alert(d.message);
+                            window.open(d.meet_url, '_blank');
+                        } else {
+                            alert(d.message);
+                        }
+                    }).catch(() => { isChecking = false; alert('Terjadi kesalahan jaringan.'); });
+                "
+                class="px-4 py-1.5 bg-[#E9B65F] hover:bg-[#dfaa52] text-[#173F70] rounded-xl font-black text-xs transition flex items-center gap-1 shadow-xs cursor-pointer active:scale-95"
+            >
+                <span>Hadir &amp; Buka Meet</span>
+                <span>🚀</span>
+            </button>
+        </div>
+    </div>
+    @endif
 
     <!-- ========================================================================= -->
     <!-- 2. MAIN LAYOUT: FLOATING DARK SIDEBAR + CONTENT AREA                      -->
@@ -7518,7 +7635,134 @@ function dashboardApp() {
                                         </div>
                                     </template>
 
-                                    <template x-if="mod.type !== 'coulomb' && mod.type !== 'field' && mod.type !== 'capacitor' && mod.type !== 'ohm' && mod.type !== 'newton' && mod.type !== 'pulley'">
+                                    <template x-if="mod.type === 'energy'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-emerald-950 via-[#173F70] to-teal-800 flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <path d="M25 35 Q 80 110, 140 60 T 185 45" stroke="#34D399" stroke-width="2.5" fill="none"/>
+                                                <circle cx="75" cy="88" r="9" fill="#E9B65F" stroke="#FFFFFF" stroke-width="2"/>
+                                                <line x1="75" y1="88" x2="105" y2="78" stroke="#F59E0B" stroke-width="2"/>
+                                                <text x="95" y="72" fill="#F59E0B" font-size="8" font-weight="bold">v →</text>
+                                                <text x="35" y="30" fill="#34D399" font-size="8" font-weight="bold">Ep = mgh</text>
+                                                <text x="80" y="108" fill="#E9B65F" font-size="8" font-weight="bold">Ek = ½mv²</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mod.type === 'collision'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-indigo-950 to-purple-900 flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <line x1="20" y1="75" x2="180" y2="75" stroke="#475569" stroke-width="2"/>
+                                                <circle cx="70" cy="55" r="16" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2"/>
+                                                <text x="63" y="60" fill="#FFFFFF" font-size="10" font-weight="bold">m₁</text>
+                                                <line x1="88" y1="55" x2="110" y2="55" stroke="#60A5FA" stroke-width="2.5"/>
+                                                <text x="92" y="48" fill="#60A5FA" font-size="8" font-weight="bold">v₁ →</text>
+                                                <circle cx="140" cy="55" r="14" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
+                                                <text x="133" y="59" fill="#FFFFFF" font-size="9" font-weight="bold">m₂</text>
+                                                <line x1="124" y1="55" x2="105" y2="55" stroke="#F87171" stroke-width="2.5"/>
+                                                <text x="108" y="48" fill="#F87171" font-size="8" font-weight="bold">← v₂</text>
+                                                <text x="75" y="100" fill="#A78BFA" font-size="8" font-weight="bold">Σp_awal = Σp_akhir</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mod.type === 'fluid'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-cyan-950 via-[#173F70] to-blue-900 flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <rect x="40" y="35" width="25" height="55" fill="none" stroke="#38BDF8" stroke-width="2"/>
+                                                <rect x="65" y="65" width="70" height="25" fill="none" stroke="#38BDF8" stroke-width="2"/>
+                                                <rect x="135" y="25" width="35" height="65" fill="none" stroke="#38BDF8" stroke-width="2"/>
+                                                <rect x="42" y="55" width="21" height="33" fill="#0284C7" fill-opacity="0.4"/>
+                                                <rect x="65" y="67" width="70" height="21" fill="#0284C7" fill-opacity="0.4"/>
+                                                <rect x="137" y="45" width="31" height="43" fill="#0284C7" fill-opacity="0.4"/>
+                                                <line x1="52" y1="20" x2="52" y2="50" stroke="#EF4444" stroke-width="2.5"/>
+                                                <text x="47" y="16" fill="#EF4444" font-size="8" font-weight="bold">F₁</text>
+                                                <line x1="152" y1="40" x2="152" y2="12" stroke="#10B981" stroke-width="2.5"/>
+                                                <text x="147" y="9" fill="#10B981" font-size="8" font-weight="bold">F₂</text>
+                                                <text x="78" y="105" fill="#38BDF8" font-size="8" font-weight="bold">F₁/A₁ = F₂/A₂</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mod.type === 'archimedes'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-sky-950 to-[#173F70] flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <rect x="55" y="30" width="90" height="65" rx="3" fill="none" stroke="#78A9DF" stroke-width="2"/>
+                                                <rect x="57" y="55" width="86" height="38" rx="2" fill="#0284C7" fill-opacity="0.35"/>
+                                                <rect x="85" y="42" width="30" height="30" rx="3" fill="#E9B65F" stroke="#FFFFFF" stroke-width="1.5"/>
+                                                <line x1="100" y1="42" x2="100" y2="18" stroke="#10B981" stroke-width="2.5"/>
+                                                <text x="104" y="24" fill="#10B981" font-size="8" font-weight="bold">Fa</text>
+                                                <line x1="100" y1="72" x2="100" y2="95" stroke="#EF4444" stroke-width="2.5"/>
+                                                <text x="104" y="92" fill="#EF4444" font-size="8" font-weight="bold">W</text>
+                                                <text x="76" y="112" fill="#38BDF8" font-size="8" font-weight="bold">Fa = ρ_f · V · g</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mod.type === 'carnot'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-amber-950 via-[#173F70] to-slate-900 flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <line x1="45" y1="20" x2="45" y2="95" stroke="#94A3B8" stroke-width="2"/>
+                                                <line x1="45" y1="95" x2="170" y2="95" stroke="#94A3B8" stroke-width="2"/>
+                                                <text x="35" y="25" fill="#94A3B8" font-size="9" font-weight="bold">P</text>
+                                                <text x="165" y="107" fill="#94A3B8" font-size="9" font-weight="bold">V</text>
+                                                <path d="M65 40 Q 95 45, 125 55 L 145 80 Q 115 85, 85 80 Z" fill="rgba(233,182,95,0.15)" stroke="#E9B65F" stroke-width="2"/>
+                                                <text x="85" y="35" fill="#EF4444" font-size="8" font-weight="bold">Q_in (T_h)</text>
+                                                <text x="105" y="93" fill="#38BDF8" font-size="8" font-weight="bold">Q_out (T_c)</text>
+                                                <text x="96" y="65" fill="#E9B65F" font-size="8" font-weight="bold">W</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mod.type === 'wave'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-violet-950 via-[#173F70] to-indigo-900 flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <line x1="25" y1="60" x2="175" y2="60" stroke="#64748B" stroke-width="1.5" stroke-dasharray="3 3"/>
+                                                <path d="M30 60 Q 55 20, 80 60 T 130 60 T 170 60" stroke="#A78BFA" stroke-width="2.5" fill="none"/>
+                                                <line x1="55" y1="20" x2="105" y2="20" stroke="#F59E0B" stroke-width="1.5"/>
+                                                <text x="75" y="16" fill="#F59E0B" font-size="8" font-weight="bold">λ</text>
+                                                <line x1="55" y1="20" x2="55" y2="60" stroke="#F59E0B" stroke-width="1" stroke-dasharray="2 2"/>
+                                                <line x1="105" y1="60" x2="105" y2="100" stroke="#F59E0B" stroke-width="1" stroke-dasharray="2 2"/>
+                                                <text x="85" y="112" fill="#A78BFA" font-size="8" font-weight="bold">v = λ · f</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mod.type === 'doppler'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-[#173F70] to-blue-950 flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <circle cx="115" cy="60" r="18" stroke="#38BDF8" stroke-width="1.5" fill="none"/>
+                                                <circle cx="110" cy="60" r="32" stroke="#60A5FA" stroke-width="1.5" fill="none"/>
+                                                <circle cx="100" cy="60" r="48" stroke="#818CF8" stroke-width="1.5" fill="none"/>
+                                                <circle cx="120" cy="60" r="6" fill="#EF4444"/>
+                                                <line x1="120" y1="60" x2="148" y2="60" stroke="#EF4444" stroke-width="2"/>
+                                                <text x="135" y="53" fill="#EF4444" font-size="8" font-weight="bold">vs →</text>
+                                                <circle cx="170" cy="60" r="5" fill="#10B981"/>
+                                                <text x="162" y="75" fill="#10B981" font-size="8" font-weight="bold">Pendengar</text>
+                                                <text x="45" y="112" fill="#E9B65F" font-size="8" font-weight="bold">fp = [(v ± vp)/(v ± vs)] · fs</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="mod.type === 'lens'">
+                                        <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-sky-950 to-[#173F70] flex items-center justify-center p-2 select-none">
+                                            <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                                <line x1="20" y1="60" x2="180" y2="60" stroke="#64748B" stroke-width="1.5"/>
+                                                <ellipse cx="100" cy="60" rx="8" ry="42" fill="rgba(56,189,248,0.2)" stroke="#38BDF8" stroke-width="2"/>
+                                                <line x1="45" y1="60" x2="45" y2="35" stroke="#E9B65F" stroke-width="2.5"/>
+                                                <polygon points="45,30 42,37 48,37" fill="#E9B65F"/>
+                                                <line x1="45" y1="35" x2="100" y2="35" stroke="#F59E0B" stroke-width="1.5"/>
+                                                <line x1="100" y1="35" x2="165" y2="90" stroke="#F59E0B" stroke-width="1.5"/>
+                                                <line x1="45" y1="35" x2="165" y2="90" stroke="#38BDF8" stroke-width="1.5"/>
+                                                <line x1="155" y1="60" x2="155" y2="82" stroke="#10B981" stroke-width="2.5"/>
+                                                <polygon points="155,86 152,80 158,80" fill="#10B981"/>
+                                                <circle cx="130" cy="60" r="2.5" fill="#FFFFFF"/>
+                                                <text x="127" y="54" fill="#FFFFFF" font-size="8" font-weight="bold">F</text>
+                                                <text x="80" y="112" fill="#38BDF8" font-size="8" font-weight="bold">1/f = 1/s + 1/s'</text>
+                                            </svg>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="!['coulomb', 'field', 'capacitor', 'ohm', 'newton', 'pulley', 'energy', 'collision', 'fluid', 'archimedes', 'carnot', 'wave', 'doppler', 'lens'].includes(mod.type)">
                                         <div class="w-full h-full relative bg-slate-800 grayscale flex items-center justify-center p-2 select-none">
                                             <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
                                                 <path d="M20 100 Q 60 20, 100 60 T 180 30" stroke="#94A3B8" stroke-width="2.5" fill="none"/>
@@ -7664,11 +7908,19 @@ function dashboardApp() {
                             </button>
                             <button 
                                 type="button" 
+                                @click="activeModuleStep = 'phet'"
+                                class="px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+                                :class="activeModuleStep === 'phet' ? 'bg-[#173F70] text-white shadow-xs' : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200'"
+                            >
+                                <span class="text-xs">🧪</span> 4. Lab PhET
+                            </button>
+                            <button 
+                                type="button" 
                                 @click="activeModuleStep = 'latihan'"
                                 class="px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0"
                                 :class="activeModuleStep === 'latihan' ? 'bg-[#173F70] text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
                             >
-                                <svg class="w-4 h-4 text-amber-500 inline-block mr-1 -mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> 4. Latihan Soal
+                                <svg class="w-4 h-4 text-amber-500 inline-block mr-1 -mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> 5. Latihan Soal
                             </button>
                             <button 
                                 type="button" 
@@ -7676,7 +7928,7 @@ function dashboardApp() {
                                 class="px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0"
                                 :class="activeModuleStep === 'posttest' ? 'bg-[#173F70] text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
                             >
-                                <svg class="w-4 h-4 text-purple-500 inline-block mr-1 -mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg> 5. Postes
+                                <svg class="w-4 h-4 text-purple-500 inline-block mr-1 -mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg> 6. Postes
                             </button>
                             <button 
                                 type="button" 
@@ -7684,7 +7936,7 @@ function dashboardApp() {
                                 class="px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0"
                                 :class="activeModuleStep === 'rangkuman' ? 'bg-[#173F70] text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'"
                             >
-                                <svg class="w-4 h-4 text-indigo-500 inline-block mr-1 -mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg> 6. Rangkuman
+                                <svg class="w-4 h-4 text-indigo-500 inline-block mr-1 -mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg> 7. Rangkuman
                             </button>
                         </div>
 
@@ -7698,24 +7950,41 @@ function dashboardApp() {
                                     Kerjakan soal diagnostik singkat ini sebelum mempelajari materi untuk mengetahui pemahaman awalmu terhadap konsep ini.
                                 </p>
                             </div>
-                            <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3">
-                                <p class="text-xs font-bold text-slate-800">
-                                    Pertanyaan: Jika dua buah muatan listrik sejenis didekatkan satu sama lain, bagaimana interaksi gaya elektrostatik yang terjadi di antara keduanya?
-                                </p>
-                                <div class="space-y-2">
-                                    <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium cursor-pointer hover:bg-slate-100">
-                                        <input type="radio" name="pre_q" class="text-[#173F70] focus:ring-0">
-                                        <span>A. Terjadi gaya tarik-menarik searah garis hubung kedua muatan</span>
-                                    </label>
-                                    <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium cursor-pointer hover:bg-slate-100">
-                                        <input type="radio" name="pre_q" class="text-[#173F70] focus:ring-0">
-                                        <span>B. Terjadi gaya tolak-menolak berlawanan arah dengan besar sebanding muatan</span>
-                                    </label>
-                                    <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium cursor-pointer hover:bg-slate-100">
-                                        <input type="radio" name="pre_q" class="text-[#173F70] focus:ring-0">
-                                        <span>C. Tidak timbul interaksi gaya elektrostatik apa pun</span>
-                                    </label>
+
+                            <!-- Target Pembelajaran CP & TP dari Guru -->
+                            <template x-if="activeModalModule?.cp || activeModalModule?.tp">
+                                <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2.5">
+                                    <span class="inline-block text-[9.5px] font-black uppercase tracking-wider text-[#173F70] bg-[#78A9DF]/20 px-2 py-0.5 rounded">
+                                        Target Kurikulum &amp; Kompetensi dari Guru
+                                    </span>
+                                    <template x-if="activeModalModule?.cp">
+                                        <div>
+                                            <p class="text-[10.5px] font-bold text-slate-500 uppercase">Capaian Pembelajaran (CP):</p>
+                                            <p class="text-xs text-slate-700 leading-relaxed font-medium mt-0.5" x-text="activeModalModule.cp"></p>
+                                        </div>
+                                    </template>
+                                    <template x-if="activeModalModule?.tp">
+                                        <div class="pt-1 border-t border-slate-200/60">
+                                            <p class="text-[10.5px] font-bold text-slate-500 uppercase">Tujuan Pembelajaran (TP):</p>
+                                            <p class="text-xs text-slate-700 leading-relaxed whitespace-pre-line font-medium mt-0.5" x-text="activeModalModule.tp"></p>
+                                        </div>
+                                    </template>
                                 </div>
+                            </template>
+
+                            <div class="p-4 rounded-2xl bg-slate-900 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+                                <div>
+                                    <span class="text-xs font-black text-[#E9B65F] uppercase tracking-wider block">Ruang Ujian CAT Diagnostik</span>
+                                    <p class="text-[11px] text-slate-300 mt-0.5" x-text="'Tersedia ' + (activeModalModule?.pretest_questions?.length || 5) + ' butir soal diagnostik interaktif.'"></p>
+                                </div>
+                                <button 
+                                    type="button"
+                                    @click="closeModule(); startExam(activeModalModule, 'pretest')"
+                                    class="w-full sm:w-auto px-5 py-2.5 bg-[#E9B65F] hover:bg-[#dfaa52] text-[#173F70] rounded-xl font-black text-xs transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
+                                >
+                                    <span>Mulai Pre-Test Sekarang</span>
+                                    <span>→</span>
+                                </button>
                             </div>
                         </div>
 
@@ -7798,7 +8067,37 @@ function dashboardApp() {
                             </button>
                         </div>
 
-                        <!-- KONTEN 4: LATIHAN SOAL -->
+                        <!-- KONTEN 4: LAB VIRTUAL PhET -->
+                        <div x-show="activeModuleStep === 'phet'" class="space-y-4 pt-2">
+                            <div class="bg-indigo-50/70 p-4 rounded-2xl border border-indigo-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div class="flex items-center gap-3">
+                                    <span class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-base shadow-xs">🧪</span>
+                                    <div>
+                                        <h4 class="text-xs font-black text-indigo-950 uppercase tracking-wide">Laboratorium Virtual PhET Interactive (Simulasi Online)</h4>
+                                        <p class="text-[11px] text-indigo-900 mt-0.5">Eksperimen langsung ubah muatan, medan, atau gaya secara real-time di simulator interaktif!</p>
+                                    </div>
+                                </div>
+                                <a 
+                                    :href="activeModalModule?.phet_url || 'https://phet.colorado.edu/sims/html/coulombs-law/latest/coulombs-law_all.html'" 
+                                    target="_blank"
+                                    class="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 shadow-xs"
+                                >
+                                    <span>Layar Penuh</span>
+                                    <span>↗</span>
+                                </a>
+                            </div>
+
+                            <div class="w-full h-[520px] rounded-2xl overflow-hidden border-2 border-indigo-200/80 shadow-md bg-slate-900">
+                                <iframe 
+                                    :src="activeModalModule?.phet_url || 'https://phet.colorado.edu/sims/html/coulombs-law/latest/coulombs-law_all.html'" 
+                                    class="w-full h-full border-0"
+                                    allowfullscreen
+                                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                ></iframe>
+                            </div>
+                        </div>
+
+                        <!-- KONTEN 5: LATIHAN SOAL -->
                         <div x-show="activeModuleStep === 'latihan'" class="space-y-4 pt-2" x-data="{ showHint: false }">
                             <div class="bg-amber-50/70 p-4 rounded-2xl border border-amber-200/80 space-y-2">
                                 <div class="flex items-center justify-between">
@@ -7834,24 +8133,40 @@ function dashboardApp() {
                                     Selesaikan postes ini dengan nilai minimal 75 untuk membuka modul berikutnya pada kurikulum berjenjang EduFisika!
                                 </p>
                             </div>
-                            <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3">
-                                <p class="text-xs font-bold text-slate-800">
-                                    Soal Evaluasi: Jika jarak antara dua muatan listrik diperbesar menjadi 2 kali semula, maka gaya tarik-menarik antara keduanya menjadi...
-                                </p>
-                                <div class="space-y-2">
-                                    <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium cursor-pointer hover:bg-slate-100">
-                                        <input type="radio" name="post_q" class="text-[#173F70] focus:ring-0">
-                                        <span>A. 4 kali lebih besar dari semula</span>
-                                    </label>
-                                    <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium cursor-pointer hover:bg-slate-100">
-                                        <input type="radio" name="post_q" class="text-[#173F70] focus:ring-0">
-                                        <span>B. 2 kali lebih besar dari semula</span>
-                                    </label>
-                                    <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium cursor-pointer hover:bg-slate-100">
-                                        <input type="radio" name="post_q" class="text-[#173F70] focus:ring-0">
-                                        <span>C. 1/4 kali dari semula (sebanding dengan 1/r²)</span>
-                                    </label>
+                            <!-- Target Pembelajaran CP & TP dari Guru -->
+                            <template x-if="activeModalModule?.cp || activeModalModule?.tp">
+                                <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2.5">
+                                    <span class="inline-block text-[9.5px] font-black uppercase tracking-wider text-purple-900 bg-purple-100 px-2 py-0.5 rounded">
+                                        Standar Kelulusan Kompetensi dari Guru
+                                    </span>
+                                    <template x-if="activeModalModule?.cp">
+                                        <div>
+                                            <p class="text-[10.5px] font-bold text-slate-500 uppercase">Capaian Pembelajaran (CP):</p>
+                                            <p class="text-xs text-slate-700 leading-relaxed font-medium mt-0.5" x-text="activeModalModule.cp"></p>
+                                        </div>
+                                    </template>
+                                    <template x-if="activeModalModule?.tp">
+                                        <div class="pt-1 border-t border-slate-200/60">
+                                            <p class="text-[10.5px] font-bold text-slate-500 uppercase">Tujuan Pembelajaran (TP):</p>
+                                            <p class="text-xs text-slate-700 leading-relaxed whitespace-pre-line font-medium mt-0.5" x-text="activeModalModule.tp"></p>
+                                        </div>
+                                    </template>
                                 </div>
+                            </template>
+
+                            <div class="p-4 rounded-2xl bg-purple-950 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+                                <div>
+                                    <span class="text-xs font-black text-[#E9B65F] uppercase tracking-wider block">Ruang Ujian CAT Evaluasi Akhir</span>
+                                    <p class="text-[11px] text-purple-200 mt-0.5" x-text="'Tersedia ' + (activeModalModule?.posttest_questions?.length || 5) + ' butir soal evaluasi kelulusan bab.'"></p>
+                                </div>
+                                <button 
+                                    type="button"
+                                    @click="closeModule(); startExam(activeModalModule, 'posttest')"
+                                    class="w-full sm:w-auto px-5 py-2.5 bg-[#E9B65F] hover:bg-[#dfaa52] text-[#173F70] rounded-xl font-black text-xs transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
+                                >
+                                    <span>Mulai Post-Test Sekarang</span>
+                                    <span>→</span>
+                                </button>
                             </div>
                         </div>
 
@@ -10212,6 +10527,8 @@ function dashboardApp() {
             </div>
         </header>
 
+    
+
         <!-- EXAM BODY CONTENT (Kartu Soal Pilihan Ganda Fokus Penuh) -->
         <main class="flex-1 max-w-4xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex flex-col">
             
@@ -10548,6 +10865,8 @@ function dashboardApp() {
             </div>
         </header>
 
+    
+
         <!-- HERO HEADER CARD (Persis Sesuai Gambar Tangkapan Layar) -->
         <div class="max-w-5xl w-full mx-auto px-4 sm:px-6 pt-8">
             <div class="bg-[#132235]/90 border border-slate-700/60 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden flex flex-col md:flex-row items-center gap-6 sm:gap-8">
@@ -10747,6 +11066,8 @@ function dashboardApp() {
             </div>
         </header>
 
+    
+
         <!-- VIDEO ROOM MAIN BODY (2 Kolom: Video Kiri + Sidebar Kanan) -->
         <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex flex-col lg:flex-row gap-6">
             
@@ -10936,6 +11257,8 @@ function dashboardApp() {
 
             </div>
         </header>
+
+    
 
         <!-- ESSAY ROOM BODY (2 Kolom: Soal & Input Kiri + Evaluator AI Kanan) -->
         <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex flex-col lg:flex-row gap-6">
@@ -11273,6 +11596,8 @@ function dashboardApp() {
             </div>
         </header>
 
+    
+
         <!-- MAIN LAYOUT: KANVAS TULIS KIRI + ASISTEN AI KANAN -->
         <main class="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex flex-col lg:flex-row gap-6 items-stretch">
             
@@ -11567,6 +11892,140 @@ Setelah selesai menulis, klik tombol 'Periksa & Minta Masukan AI' di bawah!"
             </div>
         </div>
 
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- MODAL KONSULTASI & TANYA PR KE TENTOR FISIKA                              -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="showConsultationModal" 
+        x-transition:enter="transition ease-out duration-300"
+        x-transition:enter-start="opacity-0"
+        x-transition:enter-end="opacity-100"
+        x-transition:leave="transition ease-in duration-200"
+        x-transition:leave-start="opacity-100"
+        x-transition:leave-end="opacity-0"
+        class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-md"
+        style="display: none;"
+    >
+        <div 
+            @click.outside="showConsultationModal = false"
+            class="bg-white w-full max-w-2xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        >
+            <!-- Header -->
+            <div class="px-6 py-4 bg-[#173F70] text-white flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <span class="w-9 h-9 rounded-2xl bg-[#E9B65F] text-[#173F70] flex items-center justify-center font-bold text-lg shadow-xs">💬</span>
+                    <div>
+                        <h3 class="font-black text-sm sm:text-base text-white">Tanya Tentor / Konsultasi PR Fisika</h3>
+                        <p class="text-[11px] text-[#78A9DF]">Kirim soal sulit atau materi PR sekolah yang membingungkan ke guru</p>
+                    </div>
+                </div>
+                <button 
+                    type="button" 
+                    @click="showConsultationModal = false"
+                    class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center font-bold text-sm transition cursor-pointer"
+                >
+                    ✕
+                </button>
+            </div>
+
+            <!-- Body -->
+            <div class="p-6 overflow-y-auto space-y-6 flex-1">
+                
+                <!-- Form Ajukan Pertanyaan Baru -->
+                <div class="p-5 rounded-2xl bg-amber-50/50 border-2 border-amber-200/80 space-y-3">
+                    <div class="flex items-center gap-2 text-[#173F70] font-black text-xs uppercase tracking-wide">
+                        <span>✍️</span>
+                        <span>Tuliskan Pertanyaan PR Baru:</span>
+                    </div>
+
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 uppercase mb-1">Topik Bahasan Fisika:</label>
+                        <select 
+                            x-model="newConsultationTopic"
+                            class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 outline-hidden"
+                        >
+                            <option value="Gaya Coulomb & Elektrostatika">Gaya Coulomb &amp; Elektrostatika</option>
+                            <option value="Medan Listrik & Hukum Gauss">Medan Listrik &amp; Hukum Gauss</option>
+                            <option value="Kapasitor & Rangkaian Listrik">Kapasitor &amp; Rangkaian Listrik</option>
+                            <option value="Hukum Newton & Dinamika Gerak">Hukum Newton &amp; Dinamika Gerak</option>
+                            <option value="Fluida & Tekanan Hidrostatis">Fluida &amp; Tekanan Hidrostatis</option>
+                            <option value="Termodinamika Gas Ideal">Termodinamika Gas Ideal</option>
+                            <option value="Gelombang & Optika Fisis">Gelombang &amp; Optika Fisis</option>
+                            <option value="Lainnya">Lainnya / Soal Campuran UTBK</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 uppercase mb-1">Pertanyaan / Soal yang Ingin Ditanyakan:</label>
+                        <textarea 
+                            x-model="newConsultationText"
+                            rows="3"
+                            placeholder="Contoh: Kak, pada soal gaya Coulomb jika ada 3 muatan membentuk segitiga sama sisi, bagaimana cara cepat mencari resultan gayanya?"
+                            class="w-full p-3 rounded-xl border border-slate-200 bg-white text-xs font-normal text-slate-800 outline-hidden focus:border-[#173F70]"
+                        ></textarea>
+                    </div>
+
+                    <div class="flex justify-end pt-1">
+                        <button 
+                            type="button" 
+                            @click="submitStudentConsultation()"
+                            :disabled="isSubmittingConsultation"
+                            class="px-5 py-2.5 rounded-xl bg-[#173F70] hover:bg-[#0D2545] text-white font-black text-xs transition flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
+                        >
+                            <span x-show="!isSubmittingConsultation">🚀 Kirim Pertanyaan ke Guru</span>
+                            <span x-show="isSubmittingConsultation">Mengirim...</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Riwayat Pertanyaan & Jawaban Tentor -->
+                <div class="space-y-3">
+                    <h4 class="text-xs font-black text-[#173F70] uppercase tracking-wider">Riwayat Tanya Jawab Kamu:</h4>
+
+                    <template x-for="c in studentConsultations" :key="c.id">
+                        <div class="p-4 rounded-2xl border space-y-3 transition"
+                             :class="c.status === 'answered' ? 'border-emerald-200 bg-emerald-50/20' : 'border-amber-200 bg-amber-50/10'">
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="font-bold text-[#173F70]" x-text="c.topic"></span>
+                                <span 
+                                    class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider"
+                                    :class="c.status === 'answered' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'"
+                                    x-text="c.status === 'answered' ? 'Sudah Dijawab Guru ✓' : 'Menunggu Jawaban'"
+                                ></span>
+                            </div>
+
+                            <p class="text-xs text-slate-800 leading-relaxed font-medium" x-text="c.question_text"></p>
+
+                            <!-- Jawaban Tentor -->
+                            <template x-if="c.teacher_answer">
+                                <div class="p-3 bg-emerald-50 rounded-xl border border-emerald-200 space-y-1">
+                                    <span class="text-[10px] font-black text-emerald-800 uppercase block">💡 Jawaban &amp; Trik Cepat dari Guru:</span>
+                                    <p class="text-xs text-emerald-950 whitespace-pre-line leading-relaxed" x-text="c.teacher_answer"></p>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+
+                    <div x-show="studentConsultations.length === 0" class="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200 text-slate-400 text-xs">
+                        Belum ada pertanyaan yang dikirimkan. Tulis pertanyaan pertamamu di atas!
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Footer -->
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+                <button 
+                    type="button" 
+                    @click="showConsultationModal = false"
+                    class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs rounded-xl transition cursor-pointer"
+                >
+                    Tutup
+                </button>
+            </div>
+        </div>
     </div>
 
 </body>

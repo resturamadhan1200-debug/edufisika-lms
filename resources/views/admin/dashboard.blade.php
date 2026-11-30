@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="scroll-smooth">
 <head>
     <meta charset="utf-8">
@@ -117,8 +117,10 @@ function teacherStudioApp() {
             }
         ],
         modulesList: {!! json_encode($modules) !!},
+        liveSessionsList: {!! json_encode($liveSessions ?? []) !!},
+        consultationsList: {!! json_encode($consultations ?? []) !!},
         activeManageModule: null,
-        activeManageStep: 'materi', // 'pretest', 'materi', 'video', 'latihan', 'posttest', 'rangkuman'
+        activeManageStep: 'materi', // 'pretest', 'materi', 'video', 'phet', 'latihan', 'posttest', 'rangkuman'
         showManageModal: false,
         showCreateModal: false,
         showEditModal: false,
@@ -132,10 +134,555 @@ function teacherStudioApp() {
         previewPdfUrl: null,
         previewVideoUrl: null,
 
+        // PhET Simulation Preview Modal
+        showPhetModal: false,
+        activePhetUrl: '',
+        activePhetTitle: '',
+        openPhetPreview(url, title = 'Simulasi Virtual Lab PhET') {
+            this.activePhetUrl = url || 'https://phet.colorado.edu/sims/html/coulombs-law/latest/coulombs-law_all.html';
+            this.activePhetTitle = title;
+            this.showPhetModal = true;
+        },
+
+        // In-App Toast & Notification State
+        toast: {
+            show: false,
+            message: '',
+            type: 'info', // 'info', 'success', 'warning', 'error'
+            timer: null
+        },
+        showToast(message, type = 'info', duration = 3500) {
+            if (this.toast.timer) clearTimeout(this.toast.timer);
+            this.toast.message = message;
+            this.toast.type = type;
+            this.toast.show = true;
+            this.toast.timer = setTimeout(() => {
+                this.toast.show = false;
+            }, duration);
+        },
+
+        // In-App General Notice / Alert Modal (Pengganti alert browser)
+        appNotice: {
+            show: false,
+            title: '',
+            message: '',
+            type: 'info', // 'info', 'warning', 'error', 'success'
+            confirmText: 'Mengerti',
+            onConfirm: null
+        },
+        showNotice(title, message, type = 'info', confirmText = 'Mengerti', onConfirm = null) {
+            this.appNotice = {
+                show: true,
+                title: title || 'Pemberitahuan',
+                message: message || '',
+                type: type || 'info',
+                confirmText: confirmText || 'Mengerti',
+                onConfirm: onConfirm || null
+            };
+        },
+        closeNotice() {
+            const cb = this.appNotice.onConfirm;
+            this.appNotice.show = false;
+            if (typeof cb === 'function') cb();
+        },
+
+        // In-App General Confirmation Modal (Pengganti confirm browser)
+        appConfirm: {
+            show: false,
+            title: '',
+            message: '',
+            type: 'warning', // 'warning', 'danger', 'info'
+            confirmText: 'Ya, Lanjutkan',
+            cancelText: 'Batal',
+            onConfirm: null,
+            onCancel: null
+        },
+        showConfirmModal(title, message, options = {}) {
+            this.appConfirm = {
+                show: true,
+                title: title || 'Konfirmasi Tindakan',
+                message: message || '',
+                type: options.type || 'warning',
+                confirmText: options.confirmText || 'Ya, Lanjutkan',
+                cancelText: options.cancelText || 'Batal',
+                onConfirm: options.onConfirm || null,
+                onCancel: options.onCancel || null
+            };
+        },
+        handleConfirm(result) {
+            const cb = result ? this.appConfirm.onConfirm : this.appConfirm.onCancel;
+            this.appConfirm.show = false;
+            if (typeof cb === 'function') cb();
+        },
+
+        // In-App Unfilled Questions Popup Dialog (Khusus Kelola Soal)
+        unfilledDialog: {
+            show: false,
+            unfilledCount: 0,
+            unfilledNumbers: [],
+            filledCount: 0,
+            firstUnfilledIndex: 0
+        },
+        closeUnfilledDialogAndNavigate() {
+            this.unfilledDialog.show = false;
+            if (this.unfilledDialog.firstUnfilledIndex >= 0) {
+                this.questionStudio.currentQuestionIndex = this.unfilledDialog.firstUnfilledIndex;
+            }
+        },
+        confirmSaveFilledOnly() {
+            this.unfilledDialog.show = false;
+            this.executeSaveQuestions(true);
+        },
+
+        // AI Question Co-Pilot Modal
+        showAiModal: false,
+        aiLoading: false,
+        aiTopic: '',
+        aiDifficulty: 'C4',
+        aiCount: 3,
+        aiGeneratedList: [],
+        openAiGenerator() {
+            if (this.questionStudio.module) {
+                this.aiTopic = this.questionStudio.module.title;
+            } else {
+                this.aiTopic = 'Gaya Coulomb & Elektrostatika';
+            }
+            this.aiGeneratedList = [];
+            this.showAiModal = true;
+        },
+        async submitAiGenerator() {
+            this.aiLoading = true;
+            try {
+                const res = await fetch('/admin/ai/generate-questions', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        topic: this.aiTopic,
+                        difficulty: this.aiDifficulty,
+                        count: this.aiCount
+                    })
+                });
+                const data = await res.json();
+                this.aiLoading = false;
+                if (data.success) {
+                    this.aiGeneratedList = data.questions;
+                } else {
+                    this.showNotice('AI Co-Pilot', 'Gagal menyusun soal AI: ' + data.message, 'error');
+                }
+            } catch (e) {
+                this.aiLoading = false;
+                this.showNotice('AI Co-Pilot', 'Terjadi kesalahan saat memanggil AI Co-Pilot.', 'error');
+            }
+        },
+        applyAiQuestionsToStudio() {
+            if (!this.aiGeneratedList || this.aiGeneratedList.length === 0) return;
+            this.showConfirmModal(
+                'Terapkan Soal AI Co-Pilot',
+                'Masukkan ' + this.aiGeneratedList.length + ' butir soal dari AI Co-Pilot ke formulir editor soal?',
+                {
+                    type: 'info',
+                    confirmText: '✨ Ya, Masukkan ke Editor',
+                    cancelText: 'Batal',
+                    onConfirm: () => {
+                        this.questionStudio.questions = JSON.parse(JSON.stringify(this.aiGeneratedList));
+                        this.questionStudio.targetCount = this.aiGeneratedList.length;
+                        this.questionStudio.currentQuestionIndex = 0;
+                        this.showAiModal = false;
+                        this.showToast('✨ ' + this.aiGeneratedList.length + ' butir soal AI berhasil dimuat ke editor!', 'success');
+                    }
+                }
+            );
+        },
+
+        // Item Analysis & N-Gain Modal
+        showAnalysisModal: false,
+        analysisLoading: false,
+        currentAnalysis: null,
+        async openItemAnalysis(mod) {
+            if (!mod) return;
+            this.analysisLoading = true;
+            this.showAnalysisModal = true;
+            this.currentAnalysis = null;
+            try {
+                const res = await fetch(`/admin/modules/${mod.id}/analysis`);
+                const data = await res.json();
+                this.analysisLoading = false;
+                if (data.success) {
+                    this.currentAnalysis = data;
+                }
+            } catch (e) {
+                this.analysisLoading = false;
+            }
+        },
+
+        // Live Class Launcher & Attendance
+        async toggleLive(session) {
+            try {
+                const res = await fetch(`/admin/live-sessions/${session.id}/toggle`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                        'Accept': 'application/json'
+                    }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const idx = this.liveSessionsList.findIndex(s => s.id === session.id);
+                    if (idx !== -1) {
+                        this.liveSessionsList[idx] = data.session;
+                    }
+                    this.showToast('🎥 ' + data.message, 'success');
+                }
+            } catch (e) {
+                this.showNotice('Live Session', 'Gagal mengubah status sesi live.', 'error');
+            }
+        },
+
+        // Consultation Q&A Answer
+        activeConsultation: null,
+        consultationAnswerText: '',
+        isAnswering: false,
+        consultationFilter: 'all', // 'all', 'pending', 'answered'
+        openAnswerConsultation(c) {
+            this.activeConsultation = c;
+            this.consultationAnswerText = c.teacher_answer || '';
+        },
+        async submitConsultationAnswer() {
+            if (!this.activeConsultation || !this.consultationAnswerText.trim()) {
+                this.showNotice('Jawaban Belum Diisi', 'Mohon ketik pembahasan sebelum mengirim ke siswa.', 'warning');
+                return;
+            }
+            this.isAnswering = true;
+            try {
+                const res = await fetch(`/admin/consultations/${this.activeConsultation.id}/answer`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        teacher_answer: this.consultationAnswerText
+                    })
+                });
+                const data = await res.json();
+                this.isAnswering = false;
+                if (data.success) {
+                    const idx = this.consultationsList.findIndex(c => c.id === this.activeConsultation.id);
+                    if (idx !== -1) {
+                        this.consultationsList[idx] = data.consultation;
+                    }
+                    this.activeConsultation = null;
+                    this.consultationAnswerText = '';
+                    this.showToast('💬 ' + data.message, 'success');
+                }
+            } catch (e) {
+                this.isAnswering = false;
+                this.showNotice('Tanya PR', 'Gagal mengirimkan jawaban ke siswa.', 'error');
+            }
+        },
+
         openManageModule(mod, step = 'materi') {
             this.activeManageModule = mod;
             this.activeManageStep = step;
             this.showManageModal = true;
+        },
+
+        // =========================================================================
+        // STUDIO PENYUSUN & KELOLA SOAL ASESMEN (CP, TP & SOAL CAT)
+        // =========================================================================
+        questionStudio: {
+            active: false,
+            module: null,
+            assessmentType: 'pretest', // 'pretest' | 'posttest' | 'both'
+            step: 1, // 1 = Input CP, TP & Jumlah Soal; 2 = Tulis Soal 1 s/d N
+            cp: '',
+            tp: '',
+            targetCount: 5,
+            currentQuestionIndex: 0,
+            questions: [],
+            isSaving: false,
+            saveMessage: '',
+            saveSuccess: false
+        },
+
+        openQuestionStudio(mod, type = 'pretest') {
+            this.questionStudio.module = mod;
+            this.questionStudio.assessmentType = type;
+            this.questionStudio.step = 1;
+            this.questionStudio.cp = mod.cp || this.getDefaultCp(mod);
+            this.questionStudio.tp = mod.tp || this.getDefaultTp(mod);
+            this.questionStudio.saveMessage = '';
+            this.questionStudio.saveSuccess = false;
+            
+            // Cek apakah sudah ada soal sebelumnya untuk tipe ini di database
+            const existing = (type === 'posttest' && mod.posttest_questions && mod.posttest_questions.length > 0)
+                ? mod.posttest_questions
+                : (mod.pretest_questions && mod.pretest_questions.length > 0 ? mod.pretest_questions : null);
+
+            if (existing && existing.length > 0) {
+                this.questionStudio.questions = JSON.parse(JSON.stringify(existing));
+                this.questionStudio.targetCount = existing.length;
+            } else {
+                this.questionStudio.targetCount = 5;
+                this.questionStudio.questions = this.generateBlankQuestions(5, mod);
+            }
+            this.questionStudio.currentQuestionIndex = 0;
+            this.questionStudio.active = true;
+            this.viewMode = 'question_studio';
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        },
+
+        closeQuestionStudio() {
+            this.questionStudio.active = false;
+            this.viewMode = 'shelf';
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        },
+
+        generateBlankQuestions(count, mod) {
+            const list = [];
+            for (let i = 0; i < count; i++) {
+                list.push({
+                    number: i + 1,
+                    text: '',
+                    options: [
+                        { key: 'A', text: '' },
+                        { key: 'B', text: '' },
+                        { key: 'C', text: '' },
+                        { key: 'D', text: '' },
+                        { key: 'E', text: '' }
+                    ],
+                    correctKey: 'A',
+                    explanation: ''
+                });
+            }
+            return list;
+        },
+
+        goToQuestionWriting() {
+            if (!this.questionStudio.cp.trim() || !this.questionStudio.tp.trim()) {
+                this.showNotice('Lengkapi CP & TP Terlebih Dahulu', 'Silakan lengkapi Capaian Pembelajaran (CP) dan Tujuan Pembelajaran (TP) sebelum melanjutkan penulisan soal.', 'warning');
+                return;
+            }
+            const count = Math.max(1, parseInt(this.questionStudio.targetCount) || 5);
+            this.questionStudio.targetCount = count;
+            
+            if (this.questionStudio.questions.length < count) {
+                const diff = count - this.questionStudio.questions.length;
+                for (let i = 0; i < diff; i++) {
+                    const newNum = this.questionStudio.questions.length + 1;
+                    this.questionStudio.questions.push({
+                        number: newNum,
+                        text: '',
+                        options: [
+                            { key: 'A', text: '' },
+                            { key: 'B', text: '' },
+                            { key: 'C', text: '' },
+                            { key: 'D', text: '' },
+                            { key: 'E', text: '' }
+                        ],
+                        correctKey: 'A',
+                        explanation: ''
+                    });
+                }
+            } else if (this.questionStudio.questions.length > count) {
+                this.questionStudio.questions = this.questionStudio.questions.slice(0, count);
+            }
+
+            this.questionStudio.questions.forEach((q, idx) => {
+                q.number = idx + 1;
+            });
+            this.questionStudio.step = 2;
+            this.questionStudio.currentQuestionIndex = 0;
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        },
+
+        addSingleQuestion() {
+            const newNum = this.questionStudio.questions.length + 1;
+            this.questionStudio.questions.push({
+                number: newNum,
+                text: '',
+                options: [
+                    { key: 'A', text: '' },
+                    { key: 'B', text: '' },
+                    { key: 'C', text: '' },
+                    { key: 'D', text: '' },
+                    { key: 'E', text: '' }
+                ],
+                correctKey: 'A',
+                explanation: ''
+            });
+            this.questionStudio.targetCount = this.questionStudio.questions.length;
+            this.questionStudio.currentQuestionIndex = newNum - 1;
+        },
+
+        removeSingleQuestion(idx) {
+            if (this.questionStudio.questions.length <= 1) {
+                this.showNotice('Batas Minimum Soal', 'Minimal harus terdapat 1 butir pertanyaan soal asesmen.', 'warning');
+                return;
+            }
+            this.showConfirmModal(
+                'Hapus Butir Soal #' + (idx + 1),
+                'Apakah Anda yakin ingin menghapus butir soal nomor ' + (idx + 1) + '? Urutan nomor soal setelahnya akan otomatis dirapikan.',
+                {
+                    type: 'danger',
+                    confirmText: '🗑️ Ya, Hapus Soal',
+                    cancelText: 'Batal',
+                    onConfirm: () => {
+                        this.questionStudio.questions.splice(idx, 1);
+                        this.questionStudio.questions.forEach((q, i) => {
+                            q.number = i + 1;
+                        });
+                        this.questionStudio.targetCount = this.questionStudio.questions.length;
+                        if (this.questionStudio.currentQuestionIndex >= this.questionStudio.questions.length) {
+                            this.questionStudio.currentQuestionIndex = Math.max(0, this.questionStudio.questions.length - 1);
+                        }
+                        this.showToast('Soal nomor ' + (idx + 1) + ' berhasil dihapus', 'info');
+                    }
+                }
+            );
+        },
+
+        insertSymbol(symbol) {
+            const currentQ = this.questionStudio.questions[this.questionStudio.currentQuestionIndex];
+            if (currentQ) {
+                currentQ.text = (currentQ.text || '') + symbol;
+            }
+        },
+
+        getQuestionFilledCount() {
+            return this.questionStudio.questions.filter(q => q.text && q.text.trim().length > 0 && q.options && q.options.some(opt => opt.text && opt.text.trim().length > 0)).length;
+        },
+
+        async saveQuestionsToDb() {
+            const qs = this.questionStudio;
+            if (!qs.module) return;
+
+            // Cari soal-soal yang sudah diisi pertanyaan teksnya
+            const filledQuestions = qs.questions.filter(q => q.text && q.text.trim().length > 0);
+
+            if (filledQuestions.length === 0) {
+                this.showNotice('Pertanyaan Masih Kosong', 'Mohon isi minimal 1 butir pertanyaan soal sebelum menyimpan ke database.', 'warning');
+                return;
+            }
+
+            // Periksa apakah ada nomor soal yang masih kosong
+            const unfilledIndexes = [];
+            qs.questions.forEach((q, idx) => {
+                if (!q.text || !q.text.trim()) {
+                    unfilledIndexes.push(idx + 1);
+                }
+            });
+
+            if (unfilledIndexes.length > 0) {
+                // Tampilkan popup modal in-app modern elegan (bukan alert/confirm browser bawaan)
+                this.unfilledDialog = {
+                    show: true,
+                    unfilledCount: unfilledIndexes.length,
+                    unfilledNumbers: unfilledIndexes,
+                    filledCount: filledQuestions.length,
+                    firstUnfilledIndex: unfilledIndexes[0] - 1
+                };
+                return;
+            }
+
+            // Jika semua sudah terisi lengkap, langsung simpan
+            await this.executeSaveQuestions(false);
+        },
+
+        async executeSaveQuestions(filterFilledOnly = false) {
+            const qs = this.questionStudio;
+            let questionsToSave = qs.questions;
+
+            if (filterFilledOnly) {
+                questionsToSave = qs.questions.filter(q => q.text && q.text.trim().length > 0);
+            }
+
+            // Normalisasi dan re-index nomor soal yang terisi
+            questionsToSave.forEach((q, idx) => {
+                q.number = idx + 1;
+            });
+
+            qs.isSaving = true;
+            qs.saveMessage = '';
+
+            try {
+                const response = await fetch(`/admin/modules/${qs.module.id}/questions`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        assessment_type: qs.assessmentType,
+                        cp: qs.cp,
+                        tp: qs.tp,
+                        questions: questionsToSave
+                    })
+                });
+
+                const data = await response.json();
+                qs.isSaving = false;
+
+                if (data.success) {
+                    // Update state di frontend dengan soal yang valid tersimpan
+                    qs.questions = questionsToSave;
+                    qs.targetCount = questionsToSave.length;
+                    qs.currentQuestionIndex = Math.min(qs.currentQuestionIndex, Math.max(0, questionsToSave.length - 1));
+
+                    qs.saveSuccess = true;
+                    qs.saveMessage = data.message || 'Soal berhasil disimpan dan tersambung ke panel murid!';
+                    this.showToast('✅ ' + (data.message || 'Soal berhasil disimpan!'), 'success');
+                    
+                    // Update cache lokal di modulesList
+                    const idx = this.modulesList.findIndex(m => m.id === qs.module.id);
+                    if (idx !== -1) {
+                        this.modulesList[idx] = { ...this.modulesList[idx], ...data.module };
+                        qs.module = this.modulesList[idx];
+                    }
+                    setTimeout(() => {
+                        qs.saveSuccess = false;
+                    }, 6000);
+                } else {
+                    this.showNotice('Gagal Menyimpan Soal', data.message || 'Terjadi kesalahan sistem saat menyimpan soal.', 'error');
+                }
+            } catch (err) {
+                qs.isSaving = false;
+                this.showNotice('Kesalahan Jaringan', 'Terjadi kesalahan jaringan saat menyimpan soal. Silakan coba lagi.', 'error');
+            }
+        },
+
+        getDefaultCp(mod) {
+            const title = (mod.title || '').toLowerCase();
+            const cat = (mod.category || '').toLowerCase();
+            if (cat.includes('listrik') || cat.includes('elektro') || title.includes('coulomb')) {
+                return 'Peserta didik mampu memahami konsep gaya elektrostatik muatan titik, menganalisis resultan vektor interaksi Coulomb, serta menerapkan prinsip medan dan potensial listrik dalam memecahkan masalah kontekstual berstandar UTBK/SNBT.';
+            } else if (cat.includes('dinamika') || cat.includes('gerak') || title.includes('newton')) {
+                return 'Peserta didik mampu menerapkan Hukum Gerak Newton, menganalisis diagram benda bebas (Free Body Diagram), serta mengaitkan konsep koefisien gesek dan sistem katrol majemuk.';
+            } else if (cat.includes('fluida') || cat.includes('termo')) {
+                return 'Peserta didik mampu menganalisis tekanan hidrostatis, menerapkan hukum Archimedes dan bejana berhubungan Pascal, serta mengevaluasi efisiensi siklus termodinamika gas ideal Carnot.';
+            } else {
+                return 'Peserta didik mampu memahami karakteristik gelombang mekanik dan bunyi, menganalisis pergeseran frekuensi Efek Doppler, serta menerapkan hukum pembiasan lensa pembentukan bayangan optik.';
+            }
+        },
+
+        getDefaultTp(mod) {
+            const title = (mod.title || '').toLowerCase();
+            if (title.includes('coulomb')) {
+                return '1. Mengidentifikasi sifat interaksi tarik-menarik dan tolak-menolak antar dua muatan titik listrik.\n2. Menghitung besar resultan gaya Coulomb pada sistem muatan segaris dan segitiga sama sisi.\n3. Menentukan posisi titik di mana resultan gaya Coulomb pada muatan uji bernilai nol.';
+            } else if (title.includes('medan') || title.includes('gauss')) {
+                return '1. Menghitung kuat medan listrik muatan titik di suatu titik uji.\n2. Menerapkan hukum Gauss untuk menentukan fluks listrik pada bola konduktor.\n3. Menganalisis medan listrik homogen antara pelat sejajar.';
+            } else if (title.includes('kapasitor') || title.includes('potensial')) {
+                return '1. Menghitung beda potensial dan energi yang tersimpan pada kapasitor keping sejajar.\n2. Menganalisis pengaruh bahan dielektrik terhadap nilai kapasitas kapasitor.\n3. Menghitung kapasitas pengganti susunan kapasitor seri dan paralel.';
+            } else {
+                return '1. Mengidentifikasi parameter besaran fisis konsep materi yang dipelajari.\n2. Menyelesaikan soal hitungan dan analisis konsep HOTS secara terstruktur.\n3. Menginterpretasikan visualisasi grafik dan data fenomena fisika terkait.';
+            }
         },
 
         getCurrentShelf() {
@@ -146,6 +693,7 @@ function teacherStudioApp() {
         getShelfModules(shelfId) {
             if (!shelfId) return [];
             return this.modulesList.filter(m => {
+                if (m.shelf) return m.shelf === shelfId;
                 const cat = (m.category || '').toLowerCase();
                 const title = (m.title || '').toLowerCase();
                 if (shelfId === 'elektrostatis') {
@@ -158,7 +706,7 @@ function teacherStudioApp() {
                     return cat.includes('gelombang') || cat.includes('optik') || cat.includes('bunyi') || title.includes('doppler') || title.includes('lensa');
                 }
                 return false;
-            });
+            }).sort((a, b) => (a.order || 0) - (b.order || 0));
         },
 
         getShelfCount(shelfId) {
@@ -235,19 +783,8 @@ function teacherStudioApp() {
             </a>
         </div>
 
-        <!-- Right: Pratinjau Siswa + Profil Tentor + Logout -->
+        <!-- Right: Profil Tentor + Logout -->
         <div class="flex items-center gap-3">
-            <!-- Shortcut to Student Panel -->
-            <a 
-                href="{{ url('/dashboard') }}" 
-                target="_blank"
-                class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/20 transition cursor-pointer shadow-2xs"
-                title="Buka pratinjau tampilan di Panel Siswa"
-            >
-                <span>Panel Siswa</span>
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            </a>
-
             <!-- Teacher Profile Chip -->
             <div class="flex items-center gap-2.5 bg-white/10 border border-white/10 px-3 py-1.5 rounded-2xl">
                 <div class="w-7 h-7 rounded-full bg-[#E9B65F] text-[#173F70] font-black text-xs flex items-center justify-center shadow-xs">
@@ -367,6 +904,23 @@ function teacherStudioApp() {
                         </div>
                         <span class="text-[9px] font-mono text-slate-400">{{ $totalStudents }} Murid</span>
                     </button>
+
+                    <!-- Item 5: Tanya PR & Konsultasi Siswa -->
+                    <button 
+                        @click="activeTab = 'konsultasi'"
+                        :class="activeTab === 'konsultasi' ? 'text-white font-bold bg-white/10' : 'text-slate-300 hover:text-white hover:bg-white/5'"
+                        class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer"
+                    >
+                        <div class="flex items-center gap-3">
+                            <span class="text-sm">💬</span>
+                            <span>Tanya PR Siswa (Q&amp;A)</span>
+                        </div>
+                        <span 
+                            class="text-[9px] px-1.5 py-0.5 rounded font-black uppercase font-mono"
+                            :class="consultationsList.filter(c => c.status === 'pending').length > 0 ? 'bg-amber-400 text-slate-900 animate-pulse' : 'bg-slate-700 text-slate-300'"
+                            x-text="consultationsList.filter(c => c.status === 'pending').length + ' Baru'"
+                        ></span>
+                    </button>
                 </div>
 
                 <!-- Section: TINDAKAN CEPAT -->
@@ -383,19 +937,6 @@ function teacherStudioApp() {
                         <svg class="w-4 h-4 text-[#E9B65F]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                         <span>+ Terbitkan Modul Baru</span>
                     </button>
-
-                    <!-- Kunjungi Panel Siswa -->
-                    <a 
-                        href="{{ url('/dashboard') }}" 
-                        target="_blank"
-                        class="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-white/5 transition"
-                    >
-                        <div class="flex items-center gap-3">
-                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                            <span>Buka Panel Siswa</span>
-                        </div>
-                        <span class="text-[9px] text-slate-500 font-mono">↗</span>
-                    </a>
                 </div>
 
             </div>
@@ -737,19 +1278,252 @@ function teacherStudioApp() {
                                     x-text="'★ Bab ' + (mIdx + 1) + ' • ' + (mod.duration_minutes || 45) + ' Menit'"
                                 ></span>
 
-                                <!-- Diagram Fisika Vektor Sesuai Topik -->
-                                <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-[#173F70] to-blue-900 flex items-center justify-center p-3 select-none">
-                                    <svg class="w-full h-full opacity-90" viewBox="0 0 200 120" fill="none">
-                                        <!-- Medan / Gelombang / Garis Gaya Fisika -->
-                                        <path d="M30 60 Q 65 20, 100 60 T 170 60" stroke="#78A9DF" stroke-width="2" stroke-dasharray="4 2"/>
-                                        <circle cx="65" cy="60" r="14" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
-                                        <text x="60" y="65" fill="#FFFFFF" font-size="14" font-weight="bold">+</text>
-                                        <circle cx="135" cy="60" r="14" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2"/>
-                                        <text x="131" y="64" fill="#FFFFFF" font-size="16" font-weight="bold">-</text>
-                                        <line x1="82" y1="60" x2="118" y2="60" stroke="#10B981" stroke-width="2.5"/>
-                                        <text x="96" y="53" fill="#10B981" font-size="9" font-weight="bold">F</text>
-                                    </svg>
-                                </div>
+                                <!-- Diagram Fisika Vektor Sesuai Topik (Persis Tampilan Siswa) -->
+                                <template x-if="mod.type === 'coulomb'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-indigo-950 via-[#173F70] to-blue-800 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <path d="M60 60 C 80 30, 120 30, 140 60" stroke="#78A9DF" stroke-width="1.5" stroke-dasharray="3 2"/>
+                                            <path d="M60 60 C 80 90, 120 90, 140 60" stroke="#78A9DF" stroke-width="1.5" stroke-dasharray="3 2"/>
+                                            <line x1="60" y1="60" x2="140" y2="60" stroke="#78A9DF" stroke-width="1.5"/>
+                                            <circle cx="60" cy="60" r="16" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
+                                            <text x="54" y="65" fill="#FFFFFF" font-size="16" font-weight="bold">+</text>
+                                            <text x="50" y="90" fill="#EF4444" font-size="8" font-weight="bold">+q₁</text>
+                                            <circle cx="140" cy="60" r="16" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2"/>
+                                            <text x="136" y="64" fill="#FFFFFF" font-size="18" font-weight="bold">-</text>
+                                            <text x="134" y="90" fill="#60A5FA" font-size="8" font-weight="bold">-q₂</text>
+                                            <line x1="80" y1="60" x2="95" y2="60" stroke="#10B981" stroke-width="2.5"/>
+                                            <line x1="120" y1="60" x2="105" y2="60" stroke="#10B981" stroke-width="2.5"/>
+                                            <text x="96" y="54" fill="#10B981" font-size="9" font-weight="bold">F</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'field'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-sky-950 via-[#173F70] to-indigo-900 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <line x1="100" y1="60" x2="30" y2="60" stroke="#78A9DF" stroke-width="1.5" stroke-dasharray="3 2"/>
+                                            <line x1="100" y1="60" x2="170" y2="60" stroke="#78A9DF" stroke-width="1.5" stroke-dasharray="3 2"/>
+                                            <line x1="100" y1="60" x2="100" y2="15" stroke="#78A9DF" stroke-width="1.5" stroke-dasharray="3 2"/>
+                                            <line x1="100" y1="60" x2="100" y2="105" stroke="#78A9DF" stroke-width="1.5" stroke-dasharray="3 2"/>
+                                            <line x1="100" y1="60" x2="50" y2="25" stroke="#78A9DF" stroke-width="1" stroke-dasharray="2 2"/>
+                                            <line x1="100" y1="60" x2="150" y2="95" stroke="#78A9DF" stroke-width="1" stroke-dasharray="2 2"/>
+                                            <line x1="100" y1="60" x2="150" y2="25" stroke="#78A9DF" stroke-width="1" stroke-dasharray="2 2"/>
+                                            <line x1="100" y1="60" x2="50" y2="95" stroke="#78A9DF" stroke-width="1" stroke-dasharray="2 2"/>
+                                            <circle cx="100" cy="60" r="38" stroke="#38BDF8" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+                                            <text x="108" y="28" fill="#38BDF8" font-size="7" font-weight="bold">Gauss</text>
+                                            <circle cx="100" cy="60" r="14" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
+                                            <text x="96" y="64" fill="#FFFFFF" font-size="14" font-weight="bold">+</text>
+                                            <text x="94" y="85" fill="#F87171" font-size="8" font-weight="bold">+Q</text>
+                                            <circle cx="145" cy="60" r="3.5" fill="#E9B65F"/>
+                                            <line x1="145" y1="60" x2="178" y2="60" stroke="#10B981" stroke-width="2.5"/>
+                                            <text x="168" y="53" fill="#10B981" font-size="8" font-weight="bold">E</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'capacitor'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-blue-950 to-[#173F70] flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <rect x="65" y="25" width="10" height="70" rx="2" fill="#EF4444" stroke="#FFFFFF" stroke-width="1.5"/>
+                                            <text x="68" y="42" fill="#FFFFFF" font-size="10" font-weight="bold">+</text>
+                                            <text x="68" y="62" fill="#FFFFFF" font-size="10" font-weight="bold">+</text>
+                                            <text x="68" y="82" fill="#FFFFFF" font-size="10" font-weight="bold">+</text>
+                                            <rect x="125" y="25" width="10" height="70" rx="2" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.5"/>
+                                            <text x="128" y="42" fill="#FFFFFF" font-size="12" font-weight="bold">-</text>
+                                            <text x="128" y="62" fill="#FFFFFF" font-size="12" font-weight="bold">-</text>
+                                            <text x="128" y="82" fill="#FFFFFF" font-size="12" font-weight="bold">-</text>
+                                            <line x1="77" y1="40" x2="123" y2="40" stroke="#38BDF8" stroke-width="1.5"/>
+                                            <line x1="77" y1="60" x2="123" y2="60" stroke="#10B981" stroke-width="2"/>
+                                            <line x1="77" y1="80" x2="123" y2="80" stroke="#38BDF8" stroke-width="1.5"/>
+                                            <text x="96" y="54" fill="#10B981" font-size="9" font-weight="bold">E</text>
+                                            <line x1="75" y1="102" x2="125" y2="102" stroke="#E9B65F" stroke-width="1.5"/>
+                                            <text x="97" y="112" fill="#E9B65F" font-size="8" font-weight="bold">d</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'ohm'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-sky-950 to-[#173F70] flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <path d="M40 35 L80 35 L85 28 L95 42 L105 28 L115 42 L120 35 L160 35 L160 85 L110 85" stroke="#38BDF8" stroke-width="2"/>
+                                            <path d="M40 35 L40 85 L90 85" stroke="#38BDF8" stroke-width="2"/>
+                                            <text x="95" y="22" fill="#E9B65F" font-size="8" font-weight="bold">R = 10 Ω</text>
+                                            <line x1="90" y1="78" x2="90" y2="92" stroke="#FFFFFF" stroke-width="3"/>
+                                            <line x1="100" y1="81" x2="100" y2="89" stroke="#94A3B8" stroke-width="2"/>
+                                            <text x="88" y="103" fill="#FFFFFF" font-size="8" font-weight="bold">V = 12V</text>
+                                            <path d="M50 35 L65 35" stroke="#10B981" stroke-width="2"/>
+                                            <text x="53" y="28" fill="#10B981" font-size="8" font-weight="bold">I →</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'newton'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-[#173F70] via-[#1E4E8C] to-sky-600 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <polygon points="30,100 170,100 170,45" fill="rgba(255,255,255,0.15)" stroke="#78A9DF" stroke-width="2"/>
+                                            <rect x="95" y="55" width="28" height="20" rx="3" fill="#E9B65F" stroke="#FFFFFF" stroke-width="1.5" transform="rotate(-20 109 65)"/>
+                                            <line x1="109" y1="65" x2="98" y2="35" stroke="#FFFFFF" stroke-width="2"/>
+                                            <text x="92" y="32" fill="#FFFFFF" font-size="8" font-weight="bold">N</text>
+                                            <line x1="109" y1="65" x2="109" y2="105" stroke="#EF4444" stroke-width="2"/>
+                                            <text x="113" y="105" fill="#EF4444" font-size="8" font-weight="bold">W</text>
+                                            <line x1="109" y1="65" x2="145" y2="52" stroke="#10B981" stroke-width="2"/>
+                                            <text x="145" y="48" fill="#10B981" font-size="8" font-weight="bold">F</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'pulley'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-slate-800 via-[#173F70] to-indigo-900 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <line x1="60" y1="20" x2="140" y2="20" stroke="#94A3B8" stroke-width="4"/>
+                                            <circle cx="100" cy="35" r="14" fill="#334155" stroke="#78A9DF" stroke-width="2"/>
+                                            <line x1="86" y1="35" x2="86" y2="80" stroke="#CBD5E1" stroke-width="2"/>
+                                            <line x1="114" y1="35" x2="114" y2="65" stroke="#CBD5E1" stroke-width="2"/>
+                                            <rect x="74" y="80" width="24" height="22" rx="3" fill="#E9B65F"/>
+                                            <text x="81" y="95" fill="#0D2545" font-size="8" font-weight="bold">m₁</text>
+                                            <rect x="103" y="65" width="22" height="18" rx="3" fill="#38BDF8"/>
+                                            <text x="109" y="78" fill="#0D2545" font-size="8" font-weight="bold">m₂</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'energy'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-emerald-950 via-[#173F70] to-teal-800 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <path d="M25 35 Q 80 110, 140 60 T 185 45" stroke="#34D399" stroke-width="2.5" fill="none"/>
+                                            <circle cx="75" cy="88" r="9" fill="#E9B65F" stroke="#FFFFFF" stroke-width="2"/>
+                                            <line x1="75" y1="88" x2="105" y2="78" stroke="#F59E0B" stroke-width="2"/>
+                                            <text x="95" y="72" fill="#F59E0B" font-size="8" font-weight="bold">v →</text>
+                                            <text x="35" y="30" fill="#34D399" font-size="8" font-weight="bold">Ep = mgh</text>
+                                            <text x="80" y="108" fill="#E9B65F" font-size="8" font-weight="bold">Ek = ½mv²</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'collision'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-indigo-950 to-purple-900 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <line x1="20" y1="75" x2="180" y2="75" stroke="#475569" stroke-width="2"/>
+                                            <circle cx="70" cy="55" r="16" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2"/>
+                                            <text x="63" y="60" fill="#FFFFFF" font-size="10" font-weight="bold">m₁</text>
+                                            <line x1="88" y1="55" x2="110" y2="55" stroke="#60A5FA" stroke-width="2.5"/>
+                                            <text x="92" y="48" fill="#60A5FA" font-size="8" font-weight="bold">v₁ →</text>
+                                            <circle cx="140" cy="55" r="14" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
+                                            <text x="133" y="59" fill="#FFFFFF" font-size="9" font-weight="bold">m₂</text>
+                                            <line x1="124" y1="55" x2="105" y2="55" stroke="#F87171" stroke-width="2.5"/>
+                                            <text x="108" y="48" fill="#F87171" font-size="8" font-weight="bold">← v₂</text>
+                                            <text x="75" y="100" fill="#A78BFA" font-size="8" font-weight="bold">Σp_awal = Σp_akhir</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'fluid'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-cyan-950 via-[#173F70] to-blue-900 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <rect x="40" y="35" width="25" height="55" fill="none" stroke="#38BDF8" stroke-width="2"/>
+                                            <rect x="65" y="65" width="70" height="25" fill="none" stroke="#38BDF8" stroke-width="2"/>
+                                            <rect x="135" y="25" width="35" height="65" fill="none" stroke="#38BDF8" stroke-width="2"/>
+                                            <rect x="42" y="55" width="21" height="33" fill="#0284C7" fill-opacity="0.4"/>
+                                            <rect x="65" y="67" width="70" height="21" fill="#0284C7" fill-opacity="0.4"/>
+                                            <rect x="137" y="45" width="31" height="43" fill="#0284C7" fill-opacity="0.4"/>
+                                            <line x1="52" y1="20" x2="52" y2="50" stroke="#EF4444" stroke-width="2.5"/>
+                                            <text x="47" y="16" fill="#EF4444" font-size="8" font-weight="bold">F₁</text>
+                                            <line x1="152" y1="40" x2="152" y2="12" stroke="#10B981" stroke-width="2.5"/>
+                                            <text x="147" y="9" fill="#10B981" font-size="8" font-weight="bold">F₂</text>
+                                            <text x="78" y="105" fill="#38BDF8" font-size="8" font-weight="bold">F₁/A₁ = F₂/A₂</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'archimedes'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-sky-950 to-[#173F70] flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <rect x="55" y="30" width="90" height="65" rx="3" fill="none" stroke="#78A9DF" stroke-width="2"/>
+                                            <rect x="57" y="55" width="86" height="38" rx="2" fill="#0284C7" fill-opacity="0.35"/>
+                                            <rect x="85" y="42" width="30" height="30" rx="3" fill="#E9B65F" stroke="#FFFFFF" stroke-width="1.5"/>
+                                            <line x1="100" y1="42" x2="100" y2="18" stroke="#10B981" stroke-width="2.5"/>
+                                            <text x="104" y="24" fill="#10B981" font-size="8" font-weight="bold">Fa</text>
+                                            <line x1="100" y1="72" x2="100" y2="95" stroke="#EF4444" stroke-width="2.5"/>
+                                            <text x="104" y="92" fill="#EF4444" font-size="8" font-weight="bold">W</text>
+                                            <text x="76" y="112" fill="#38BDF8" font-size="8" font-weight="bold">Fa = ρ_f · V · g</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'carnot'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-amber-950 via-[#173F70] to-slate-900 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <line x1="45" y1="20" x2="45" y2="95" stroke="#94A3B8" stroke-width="2"/>
+                                            <line x1="45" y1="95" x2="170" y2="95" stroke="#94A3B8" stroke-width="2"/>
+                                            <text x="35" y="25" fill="#94A3B8" font-size="9" font-weight="bold">P</text>
+                                            <text x="165" y="107" fill="#94A3B8" font-size="9" font-weight="bold">V</text>
+                                            <path d="M65 40 Q 95 45, 125 55 L 145 80 Q 115 85, 85 80 Z" fill="rgba(233,182,95,0.15)" stroke="#E9B65F" stroke-width="2"/>
+                                            <text x="85" y="35" fill="#EF4444" font-size="8" font-weight="bold">Q_in (T_h)</text>
+                                            <text x="105" y="93" fill="#38BDF8" font-size="8" font-weight="bold">Q_out (T_c)</text>
+                                            <text x="96" y="65" fill="#E9B65F" font-size="8" font-weight="bold">W</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'wave'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-violet-950 via-[#173F70] to-indigo-900 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <line x1="25" y1="60" x2="175" y2="60" stroke="#64748B" stroke-width="1.5" stroke-dasharray="3 3"/>
+                                            <path d="M30 60 Q 55 20, 80 60 T 130 60 T 170 60" stroke="#A78BFA" stroke-width="2.5" fill="none"/>
+                                            <line x1="55" y1="20" x2="105" y2="20" stroke="#F59E0B" stroke-width="1.5"/>
+                                            <text x="75" y="16" fill="#F59E0B" font-size="8" font-weight="bold">λ</text>
+                                            <line x1="55" y1="20" x2="55" y2="60" stroke="#F59E0B" stroke-width="1" stroke-dasharray="2 2"/>
+                                            <line x1="105" y1="60" x2="105" y2="100" stroke="#F59E0B" stroke-width="1" stroke-dasharray="2 2"/>
+                                            <text x="85" y="112" fill="#A78BFA" font-size="8" font-weight="bold">v = λ · f</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'doppler'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-[#173F70] to-blue-950 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <circle cx="115" cy="60" r="18" stroke="#38BDF8" stroke-width="1.5" fill="none"/>
+                                            <circle cx="110" cy="60" r="32" stroke="#60A5FA" stroke-width="1.5" fill="none"/>
+                                            <circle cx="100" cy="60" r="48" stroke="#818CF8" stroke-width="1.5" fill="none"/>
+                                            <circle cx="120" cy="60" r="6" fill="#EF4444"/>
+                                            <line x1="120" y1="60" x2="148" y2="60" stroke="#EF4444" stroke-width="2"/>
+                                            <text x="135" y="53" fill="#EF4444" font-size="8" font-weight="bold">vs →</text>
+                                            <circle cx="170" cy="60" r="5" fill="#10B981"/>
+                                            <text x="162" y="75" fill="#10B981" font-size="8" font-weight="bold">Pendengar</text>
+                                            <text x="45" y="112" fill="#E9B65F" font-size="8" font-weight="bold">fp = [(v ± vp)/(v ± vs)] · fs</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="mod.type === 'lens'">
+                                    <div class="w-full h-full relative bg-gradient-to-tr from-slate-900 via-sky-950 to-[#173F70] flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <line x1="20" y1="60" x2="180" y2="60" stroke="#64748B" stroke-width="1.5"/>
+                                            <ellipse cx="100" cy="60" rx="8" ry="42" fill="rgba(56,189,248,0.2)" stroke="#38BDF8" stroke-width="2"/>
+                                            <line x1="45" y1="60" x2="45" y2="35" stroke="#E9B65F" stroke-width="2.5"/>
+                                            <polygon points="45,30 42,37 48,37" fill="#E9B65F"/>
+                                            <line x1="45" y1="35" x2="100" y2="35" stroke="#F59E0B" stroke-width="1.5"/>
+                                            <line x1="100" y1="35" x2="165" y2="90" stroke="#F59E0B" stroke-width="1.5"/>
+                                            <line x1="45" y1="35" x2="165" y2="90" stroke="#38BDF8" stroke-width="1.5"/>
+                                            <line x1="155" y1="60" x2="155" y2="82" stroke="#10B981" stroke-width="2.5"/>
+                                            <polygon points="155,86 152,80 158,80" fill="#10B981"/>
+                                            <circle cx="130" cy="60" r="2.5" fill="#FFFFFF"/>
+                                            <text x="127" y="54" fill="#FFFFFF" font-size="8" font-weight="bold">F</text>
+                                            <text x="80" y="112" fill="#38BDF8" font-size="8" font-weight="bold">1/f = 1/s + 1/s'</text>
+                                        </svg>
+                                    </div>
+                                </template>
+
+                                <template x-if="!['coulomb', 'field', 'capacitor', 'ohm', 'newton', 'pulley', 'energy', 'collision', 'fluid', 'archimedes', 'carnot', 'wave', 'doppler', 'lens'].includes(mod.type)">
+                                    <div class="w-full h-full relative bg-slate-800 flex items-center justify-center p-2 select-none">
+                                        <svg class="w-full h-full" viewBox="0 0 200 120" fill="none">
+                                            <path d="M20 100 Q 60 20, 100 60 T 180 30" stroke="#78A9DF" stroke-width="2.5" fill="none"/>
+                                            <circle cx="100" cy="60" r="6" fill="#E9B65F"/>
+                                            <line x1="20" y1="100" x2="180" y2="100" stroke="#64748B" stroke-width="2"/>
+                                            <text x="75" y="112" fill="#78A9DF" font-size="8" font-weight="bold">Modul Fisika</text>
+                                        </svg>
+                                    </div>
+                                </template>
                             </div>
 
                             <!-- Body Section Kartu Modul -->
@@ -770,19 +1544,22 @@ function teacherStudioApp() {
                                             TEMPAT GURU MEMASUKKAN MATERI:
                                         </p>
 
-                                        <!-- 1. Pretest -->
+                                        <!-- 1. Pretest (Studio Kelola Soal CP/TP) -->
                                         <div 
-                                            @click="openManageModule(mod, 'pretest')"
-                                            class="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 flex items-center justify-between text-xs transition cursor-pointer group/step"
-                                            title="Klik untuk memasukkan / mengedit soal Pre-Test"
+                                            @click="openQuestionStudio(mod, 'pretest')"
+                                            class="p-2.5 rounded-xl border flex items-center justify-between text-xs transition cursor-pointer group/step"
+                                            :class="(mod.pretest_questions && mod.pretest_questions.length > 0) ? 'bg-blue-50/70 border-blue-200 text-blue-900' : 'bg-slate-50 hover:bg-slate-100 border-slate-200/80 text-slate-700'"
+                                            title="Klik untuk membuka Studio Kelola Soal Pre-Test (CP, TP & Soal CAT)"
                                         >
-                                            <span class="font-bold text-slate-700 flex items-center gap-2">
+                                            <span class="font-bold flex items-center gap-2">
                                                 <span>📝</span>
                                                 <span class="group-hover/step:text-[#173F70]">1. PRE-TEST</span>
                                             </span>
-                                            <span class="px-2 py-0.5 rounded text-[9.5px] font-black bg-blue-50 text-blue-700 border border-blue-200 uppercase">
-                                                Kelola Soal ✎
-                                            </span>
+                                            <span 
+                                                class="px-2 py-0.5 rounded text-[9.5px] font-black uppercase tracking-wider"
+                                                :class="(mod.pretest_questions && mod.pretest_questions.length > 0) ? 'bg-blue-200 text-blue-800' : 'bg-blue-50 text-blue-700 border border-blue-200'"
+                                                x-text="(mod.pretest_questions && mod.pretest_questions.length > 0) ? (mod.pretest_questions.length + ' Soal Siap ✓') : 'Kelola Soal ✎'"
+                                            ></span>
                                         </div>
 
                                         <!-- 2. Materi & PDF -->
@@ -821,7 +1598,25 @@ function teacherStudioApp() {
                                             ></span>
                                         </div>
 
-                                        <!-- 4. Latihan Soal -->
+                                        <!-- 4. Lab Virtual PhET -->
+                                        <div 
+                                            @click="openPhetPreview(mod.phet_url, 'Simulasi PhET: ' + mod.title)"
+                                            class="p-2.5 rounded-xl border flex items-center justify-between text-xs transition cursor-pointer group/step"
+                                            :class="mod.phet_url ? 'bg-indigo-50/70 border-indigo-200 text-indigo-900' : 'bg-slate-50 border-slate-200 text-slate-700'"
+                                            title="Klik untuk membuka & mencoba Virtual Lab Simulasi PhET interaktif"
+                                        >
+                                            <span class="font-bold flex items-center gap-2">
+                                                <span>🧪</span>
+                                                <span class="group-hover/step:text-[#173F70]">4. LAB VIRTUAL PhET</span>
+                                            </span>
+                                            <span 
+                                                class="px-2 py-0.5 rounded text-[9.5px] font-black uppercase"
+                                                :class="mod.phet_url ? 'bg-indigo-200 text-indigo-800' : 'bg-slate-200 text-slate-700'"
+                                                x-text="mod.phet_url ? 'Lab Aktif 🧪' : '+ Pasang Lab'"
+                                            ></span>
+                                        </div>
+
+                                        <!-- 5. Latihan Soal -->
                                         <div 
                                             @click="openManageModule(mod, 'latihan')"
                                             class="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 flex items-center justify-between text-xs transition cursor-pointer group/step"
@@ -829,29 +1624,32 @@ function teacherStudioApp() {
                                         >
                                             <span class="font-bold text-slate-700 flex items-center gap-2">
                                                 <span>✍️</span>
-                                                <span class="group-hover/step:text-[#173F70]">4. LATIHAN HOTS</span>
+                                                <span class="group-hover/step:text-[#173F70]">5. LATIHAN HOTS</span>
                                             </span>
                                             <span class="px-2 py-0.5 rounded text-[9.5px] font-black bg-slate-200 text-slate-700 uppercase">
                                                 Soal Mandiri ✎
                                             </span>
                                         </div>
 
-                                        <!-- 5. Postes -->
+                                        <!-- 6. Postes (Studio Kelola Soal Evaluasi) -->
                                         <div 
-                                            @click="openManageModule(mod, 'posttest')"
-                                            class="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 flex items-center justify-between text-xs transition cursor-pointer group/step"
-                                            title="Klik untuk memasukkan evaluasi post-test kelulusan"
+                                            @click="openQuestionStudio(mod, 'posttest')"
+                                            class="p-2.5 rounded-xl border flex items-center justify-between text-xs transition cursor-pointer group/step"
+                                            :class="(mod.posttest_questions && mod.posttest_questions.length > 0) ? 'bg-purple-50/70 border-purple-200 text-purple-900' : 'bg-slate-50 hover:bg-slate-100 border-slate-200/80 text-slate-700'"
+                                            title="Klik untuk membuka Studio Kelola Soal Post-Test (CP, TP & Evaluasi Akhir)"
                                         >
-                                            <span class="font-bold text-slate-700 flex items-center gap-2">
+                                            <span class="font-bold flex items-center gap-2">
                                                 <span>🎯</span>
-                                                <span class="group-hover/step:text-[#173F70]">5. POST-TEST</span>
+                                                <span class="group-hover/step:text-[#173F70]">6. POST-TEST</span>
                                             </span>
-                                            <span class="px-2 py-0.5 rounded text-[9.5px] font-black bg-slate-200 text-slate-700 uppercase">
-                                                Evaluasi Akhir ✎
-                                            </span>
+                                            <span 
+                                                class="px-2 py-0.5 rounded text-[9.5px] font-black uppercase tracking-wider"
+                                                :class="(mod.posttest_questions && mod.posttest_questions.length > 0) ? 'bg-purple-200 text-purple-800' : 'bg-slate-200 text-slate-700'"
+                                                x-text="(mod.posttest_questions && mod.posttest_questions.length > 0) ? (mod.posttest_questions.length + ' Soal Siap ✓') : 'Evaluasi Akhir ✎'"
+                                            ></span>
                                         </div>
 
-                                        <!-- 6. Rangkuman -->
+                                        <!-- 7. Rangkuman -->
                                         <div 
                                             @click="openManageModule(mod, 'rangkuman')"
                                             class="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 flex items-center justify-between text-xs transition cursor-pointer group/step"
@@ -859,7 +1657,7 @@ function teacherStudioApp() {
                                         >
                                             <span class="font-bold text-slate-700 flex items-center gap-2">
                                                 <span>📌</span>
-                                                <span class="group-hover/step:text-[#173F70]">6. RANGKUMAN</span>
+                                                <span class="group-hover/step:text-[#173F70]">7. RANGKUMAN</span>
                                             </span>
                                             <span class="px-2 py-0.5 rounded text-[9.5px] font-black bg-slate-200 text-slate-700 uppercase">
                                                 Rumus &amp; Intisari ✎
@@ -876,27 +1674,35 @@ function teacherStudioApp() {
                                         class="w-full bg-[#173F70] hover:bg-[#0D2545] text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition shadow-xs cursor-pointer active:scale-95"
                                     >
                                         <svg class="w-4 h-4 text-[#E9B65F]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                                        <span>Kelola Isi Materi &amp; Tugas (6 Tahap)</span>
+                                        <span>Kelola Isi Materi &amp; Tugas (7 Komponen)</span>
                                     </button>
 
                                     <div class="flex items-center gap-2">
                                         <button 
                                             type="button"
-                                            @click="openEditModal(mod)"
-                                            class="flex-1 py-1.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition text-center"
+                                            @click="openItemAnalysis(mod)"
+                                            class="flex-1 py-1.5 px-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 shadow-2xs"
+                                            title="Lihat Analisis Tingkat Kesukaran & N-Gain Siswa"
                                         >
-                                            Edit Data Bab
+                                            <span>📊 Analisis Soal</span>
+                                        </button>
+                                        <button 
+                                            type="button"
+                                            @click="openEditModal(mod)"
+                                            class="py-1.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition text-center"
+                                        >
+                                            Edit Bab
                                         </button>
                                         <form 
                                             :action="'/admin/materi/' + mod.id" 
                                             method="POST" 
                                             class="inline-block"
-                                            onsubmit="return confirm('Hapus modul ini dari LMS? Tindakan ini tidak dapat dibatalkan.');"
                                         >
                                             @csrf
                                             @method('DELETE')
                                             <button 
-                                                type="submit" 
+                                                type="button" 
+                                                @click="showConfirmModal('Hapus Modul', 'Apakah Anda yakin ingin menghapus modul \'' + (mod.title || '') + '\' dari LMS? Seluruh data asesmen modul ini akan terhapus.', { type: 'danger', confirmText: '🗑️ Ya, Hapus Modul', onConfirm: () => $event.target.closest('form').submit() })"
                                                 class="py-1.5 px-3 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-semibold transition cursor-pointer"
                                                 title="Hapus Modul"
                                             >
@@ -996,6 +1802,485 @@ function teacherStudioApp() {
                 </div>
             </div>
 
+            <!-- ================================================================= -->
+            <!-- SUB-VIEW 4: STUDIO PENYUSUN & KELOLA SOAL ASESMEN (CP, TP & SOAL CAT) -->
+            <!-- ================================================================= -->
+            <div x-show="viewMode === 'question_studio'" class="space-y-6">
+
+                <!-- Header & Navigasi Studio -->
+                <div class="flex flex-wrap items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-200 shadow-xs">
+                    <div class="flex items-center gap-3">
+                        <button 
+                            type="button" 
+                            @click="closeQuestionStudio()"
+                            class="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                        >
+                            <span>←</span>
+                            <span>Kembali ke Rak Modul</span>
+                        </button>
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <span class="px-2.5 py-0.5 rounded-md text-[9.5px] font-black uppercase bg-[#173F70] text-white" x-text="questionStudio.module?.category || 'FISIKA'"></span>
+                                <span class="text-xs font-bold text-slate-400">• Studio Pembuat Soal Guru</span>
+                            </div>
+                            <h2 class="font-display font-black text-xl text-[#173F70] leading-tight mt-0.5" x-text="questionStudio.module?.title"></h2>
+                        </div>
+                    </div>
+
+                    <!-- Indikator Tahap (Step 1 CP/TP vs Step 2 Soal) -->
+                    <div class="flex items-center gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200 text-xs font-bold">
+                        <button 
+                            type="button"
+                            @click="questionStudio.step = 1"
+                            :class="questionStudio.step === 1 ? 'bg-[#173F70] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                            class="px-4 py-2 rounded-xl transition flex items-center gap-2 cursor-pointer"
+                        >
+                            <span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black" :class="questionStudio.step === 1 ? 'bg-[#E9B65F] text-[#173F70]' : 'bg-slate-200 text-slate-600'">1</span>
+                            <span>1. CP, TP &amp; Jumlah Soal</span>
+                        </button>
+                        <button 
+                            type="button"
+                            @click="goToQuestionWriting()"
+                            :class="questionStudio.step === 2 ? 'bg-[#173F70] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                            class="px-4 py-2 rounded-xl transition flex items-center gap-2 cursor-pointer"
+                        >
+                            <span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black" :class="questionStudio.step === 2 ? 'bg-[#E9B65F] text-[#173F70]' : 'bg-slate-200 text-slate-600'">2</span>
+                            <span>2. Penulisan Soal (<span x-text="questionStudio.questions.length"></span> Soal)</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- NOTIFIKASI SUKSES DISIMPAN KE SISWA -->
+                <div x-show="questionStudio.saveSuccess" x-transition class="p-4 rounded-2xl bg-emerald-500 text-white flex items-center justify-between shadow-md">
+                    <div class="flex items-center gap-3">
+                        <span class="text-xl">🎉</span>
+                        <div>
+                            <p class="font-black text-sm" x-text="questionStudio.saveMessage"></p>
+                            <p class="text-xs text-emerald-100 mt-0.5">Soal telah otomatis disinkronkan dan dapat langsung dikerjakan oleh siswa pada panel ruang ujian CAT murid.</p>
+                        </div>
+                    </div>
+                    <button type="button" @click="questionStudio.saveSuccess = false" class="text-white hover:text-emerald-200 font-bold text-sm">✕</button>
+                </div>
+
+                <!-- ============================================================= -->
+                <!-- TAHAP 1: INPUT CP, TP DAN PENENTUAN JUMLAH SOAL               -->
+                <!-- ============================================================= -->
+                <div x-show="questionStudio.step === 1" class="space-y-6">
+                    <div class="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-xs space-y-6">
+                        
+                        <!-- Header Banner Tahap 1 -->
+                        <div class="border-b border-slate-100 pb-5">
+                            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-50 text-blue-700 border border-blue-200">
+                                <span>TAHAP 1</span> • STANDAR KURIKULUM &amp; KOMPETENSI
+                            </span>
+                            <h3 class="font-display font-black text-2xl text-[#173F70] mt-2">
+                                Tentukan Capaian Pembelajaran (CP), TP &amp; Jumlah Soal
+                            </h3>
+                            <p class="text-xs text-slate-500 mt-1 max-w-3xl leading-relaxed">
+                                Masukkan target kompetensi Capaian Pembelajaran (CP) dan Tujuan Pembelajaran (TP) yang menjadi acuan penyusunan soal. Soal yang Anda terbitkan akan langsung muncul pada Pre-Test dan Post-Test di panel belajar siswa.
+                            </p>
+                        </div>
+
+                        <!-- 1. Pilihan Tipe Asesmen -->
+                        <div class="space-y-2">
+                            <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                Tipe Asesmen Untuk Soal Ini:
+                            </label>
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <label 
+                                    class="p-4 rounded-2xl border-2 transition cursor-pointer flex items-start gap-3"
+                                    :class="questionStudio.assessmentType === 'pretest' ? 'border-[#173F70] bg-blue-50/50 shadow-xs' : 'border-slate-200 hover:border-slate-300 bg-white'"
+                                >
+                                    <input type="radio" name="assessment_target" value="pretest" x-model="questionStudio.assessmentType" class="mt-0.5 text-[#173F70] focus:ring-0">
+                                    <div>
+                                        <p class="font-bold text-xs text-[#173F70]">1. Pre-Test (Diagnostik Awal)</p>
+                                        <p class="text-[11px] text-slate-500 mt-0.5">Dikerjakan murid sebelum membuka materi untuk menguji pemahaman awal.</p>
+                                    </div>
+                                </label>
+
+                                <label 
+                                    class="p-4 rounded-2xl border-2 transition cursor-pointer flex items-start gap-3"
+                                    :class="questionStudio.assessmentType === 'posttest' ? 'border-purple-600 bg-purple-50/50 shadow-xs' : 'border-slate-200 hover:border-slate-300 bg-white'"
+                                >
+                                    <input type="radio" name="assessment_target" value="posttest" x-model="questionStudio.assessmentType" class="mt-0.5 text-purple-600 focus:ring-0">
+                                    <div>
+                                        <p class="font-bold text-xs text-purple-900">5. Post-Test (Evaluasi Akhir)</p>
+                                        <p class="text-[11px] text-slate-500 mt-0.5">Dikerjakan murid setelah materi &amp; latihan soal untuk kelulusan bab.</p>
+                                    </div>
+                                </label>
+
+                                <label 
+                                    class="p-4 rounded-2xl border-2 transition cursor-pointer flex items-start gap-3"
+                                    :class="questionStudio.assessmentType === 'both' ? 'border-emerald-600 bg-emerald-50/50 shadow-xs' : 'border-slate-200 hover:border-slate-300 bg-white'"
+                                >
+                                    <input type="radio" name="assessment_target" value="both" x-model="questionStudio.assessmentType" class="mt-0.5 text-emerald-600 focus:ring-0">
+                                    <div>
+                                        <p class="font-bold text-xs text-emerald-900">Terapkan Keduanya</p>
+                                        <p class="text-[11px] text-slate-500 mt-0.5">Gunakan bank soal yang sama untuk Pre-Test maupun Post-Test bab ini.</p>
+                                    </div>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- 2. Capaian Pembelajaran (CP) -->
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between">
+                                <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                    Capaian Pembelajaran (CP) Kurikulum Merdeka / Fase F:
+                                </label>
+                                <button 
+                                    type="button" 
+                                    @click="questionStudio.cp = getDefaultCp(questionStudio.module)"
+                                    class="text-[11px] font-bold text-[#173F70] hover:underline cursor-pointer"
+                                >
+                                    ⚡ Gunakan Rekomendasi Standar CP Fisika
+                                </button>
+                            </div>
+                            <textarea 
+                                x-model="questionStudio.cp"
+                                rows="3"
+                                placeholder="Contoh: Peserta didik mampu menganalisis interaksi gaya elektrostatik muatan titik..."
+                                class="w-full p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:border-[#173F70] focus:ring-2 focus:ring-[#78A9DF]/20 outline-hidden leading-relaxed"
+                            ></textarea>
+                        </div>
+
+                        <!-- 3. Tujuan Pembelajaran (TP) -->
+                        <div class="space-y-2">
+                            <div class="flex items-center justify-between">
+                                <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                    Tujuan Pembelajaran (TP) &amp; Indikator Ketercapaian:
+                                </label>
+                                <button 
+                                    type="button" 
+                                    @click="questionStudio.tp = getDefaultTp(questionStudio.module)"
+                                    class="text-[11px] font-bold text-[#173F70] hover:underline cursor-pointer"
+                                >
+                                    ⚡ Gunakan Rekomendasi Standar TP Fisika
+                                </button>
+                            </div>
+                            <textarea 
+                                x-model="questionStudio.tp"
+                                rows="3"
+                                placeholder="Contoh: 1. Menganalisis besar gaya Coulomb antara dua muatan titik...&#10;2. Menghitung resultan vektor..."
+                                class="w-full p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:border-[#173F70] focus:ring-2 focus:ring-[#78A9DF]/20 outline-hidden leading-relaxed"
+                            ></textarea>
+                        </div>
+
+                        <!-- 4. Penentuan Jumlah Soal -->
+                        <div class="space-y-3 pt-2 border-t border-slate-100">
+                            <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                Tentukan Jumlah Soal Asesmen:
+                            </label>
+                            
+                            <div class="flex flex-wrap items-center gap-3">
+                                <button 
+                                    type="button"
+                                    @click="questionStudio.targetCount = 3"
+                                    class="px-4 py-2.5 rounded-xl text-xs font-bold transition border cursor-pointer"
+                                    :class="questionStudio.targetCount === 3 ? 'bg-[#173F70] text-white border-[#173F70] shadow-xs' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'"
+                                >
+                                    3 Soal (Diagnostik Kilat)
+                                </button>
+
+                                <button 
+                                    type="button"
+                                    @click="questionStudio.targetCount = 5"
+                                    class="px-4 py-2.5 rounded-xl text-xs font-bold transition border cursor-pointer"
+                                    :class="questionStudio.targetCount === 5 ? 'bg-[#173F70] text-white border-[#173F70] shadow-xs' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'"
+                                >
+                                    ★ 5 Soal (Standar Ujian Modul)
+                                </button>
+
+                                <button 
+                                    type="button"
+                                    @click="questionStudio.targetCount = 10"
+                                    class="px-4 py-2.5 rounded-xl text-xs font-bold transition border cursor-pointer"
+                                    :class="questionStudio.targetCount === 10 ? 'bg-[#173F70] text-white border-[#173F70] shadow-xs' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'"
+                                >
+                                    10 Soal (Lengkap / Pendalaman)
+                                </button>
+
+                                <div class="flex items-center gap-2 pl-2">
+                                    <span class="text-xs text-slate-500 font-bold">Atau Jumlah Kustom:</span>
+                                    <input 
+                                        type="number" 
+                                        min="1" 
+                                        max="50" 
+                                        x-model.number="questionStudio.targetCount"
+                                        class="w-20 p-2 rounded-xl border border-slate-200 text-center text-xs font-bold focus:border-[#173F70] outline-hidden"
+                                    />
+                                    <span class="text-xs text-slate-500 font-bold">Soal</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Footer Action Step 1 -->
+                        <div class="pt-6 border-t border-slate-100 flex items-center justify-between">
+                            <span class="text-xs text-slate-500 font-medium">
+                                Siap menulis <strong x-text="questionStudio.targetCount"></strong> butir soal pilihan ganda berbobot UTBK.
+                            </span>
+
+                            <button 
+                                type="button"
+                                @click="goToQuestionWriting()"
+                                class="px-6 py-3 rounded-2xl bg-[#173F70] hover:bg-[#0D2545] text-white font-black text-xs transition flex items-center gap-2 shadow-md cursor-pointer active:scale-95"
+                            >
+                                <span>Mulai Tulis Soal &amp; Pilihan Ganda (Langkah 2)</span>
+                                <span>→</span>
+                            </button>
+                        </div>
+
+                    </div>
+                </div>
+
+                <!-- ============================================================= -->
+                <!-- TAHAP 2: PENULISAN SOAL & PILIHAN GANDA (1 s/d N)             -->
+                <!-- ============================================================= -->
+                <div x-show="questionStudio.step === 2" class="space-y-6">
+                    
+                    <!-- PALETTE NOMOR SOAL NAVIGATOR -->
+                    <div class="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-3">
+                        <div class="flex items-center justify-between flex-wrap gap-2">
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs font-black text-[#173F70] uppercase tracking-wider">
+                                    Daftar Nomor Soal:
+                                </span>
+                                <span class="text-[11px] text-slate-500 font-medium" x-text="'(Terisi ' + getQuestionFilledCount() + ' dari ' + questionStudio.questions.length + ' soal)'"></span>
+                            </div>
+
+                            <div class="flex items-center gap-2">
+                                <button 
+                                    type="button" 
+                                    @click="openAiGenerator()"
+                                    class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-xs font-black transition flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
+                                    title="Generate draf soal & pembahasan fisika otomatis berstandar UTBK dengan AI"
+                                >
+                                    <span>✨ AI Co-Pilot Draf Soal</span>
+                                </button>
+                                <button 
+                                    type="button" 
+                                    @click="openItemAnalysis(questionStudio.module)"
+                                    class="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                                    title="Lihat Analisis Tingkat Kesukaran & N-Gain Siswa"
+                                >
+                                    <span>📊 Analisis Soal</span>
+                                </button>
+                                <button 
+                                    type="button" 
+                                    @click="addSingleQuestion()"
+                                    class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                                >
+                                    <span>+ Tambah Butir Soal</span>
+                                </button>
+                                <button 
+                                    type="button" 
+                                    @click="saveQuestionsToDb()"
+                                    :disabled="questionStudio.isSaving"
+                                    class="px-4 py-2 rounded-xl bg-[#E9B65F] hover:bg-[#dfaa52] text-[#173F70] text-xs font-black transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                                >
+                                    <span x-show="!questionStudio.isSaving">💾 Simpan &amp; Terbitkan Soal</span>
+                                    <span x-show="questionStudio.isSaving">Sedang Menyimpan...</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Tombol-tombol Nomor Soal -->
+                        <div class="flex flex-wrap gap-2 pt-1">
+                            <template x-for="(q, qidx) in questionStudio.questions" :key="qidx">
+                                <button 
+                                    type="button"
+                                    @click="questionStudio.currentQuestionIndex = qidx"
+                                    class="w-10 h-10 rounded-xl font-bold text-xs transition flex flex-col items-center justify-center relative cursor-pointer"
+                                    :class="questionStudio.currentQuestionIndex === qidx 
+                                        ? 'bg-[#173F70] text-white ring-2 ring-[#78A9DF] shadow-xs' 
+                                        : (q.text && q.text.trim().length > 0 ? 'bg-emerald-50 text-emerald-800 border-2 border-emerald-300 hover:bg-emerald-100' : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200')"
+                                >
+                                    <span x-text="qidx + 1"></span>
+                                    <span 
+                                        x-show="q.text && q.text.trim().length > 0" 
+                                        class="w-1.5 h-1.5 rounded-full absolute bottom-1"
+                                        :class="questionStudio.currentQuestionIndex === qidx ? 'bg-amber-400' : 'bg-emerald-500'"
+                                    ></span>
+                                </button>
+                            </template>
+                        </div>
+                    </div>
+
+                    <!-- FORM DETAIL SOAL AKTIF -->
+                    <template x-if="questionStudio.questions[questionStudio.currentQuestionIndex]">
+                        <div class="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-xs space-y-6">
+                            
+                            <!-- Header Bar Soal Aktif -->
+                            <div class="flex items-center justify-between border-b border-slate-100 pb-4">
+                                <div class="flex items-center gap-3">
+                                    <span class="w-10 h-10 rounded-2xl bg-[#173F70] text-white font-black text-base flex items-center justify-center shadow-xs">
+                                        <span x-text="questionStudio.currentQuestionIndex + 1"></span>
+                                    </span>
+                                    <div>
+                                        <h4 class="font-display font-black text-lg text-[#173F70]" x-text="'Soal Nomor ' + (questionStudio.currentQuestionIndex + 1) + ' dari ' + questionStudio.questions.length"></h4>
+                                        <p class="text-xs text-slate-400">Tulis narasi soal fisika dan 5 pilihan ganda (A s/d E) di bawah ini.</p>
+                                    </div>
+                                </div>
+
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs font-bold text-slate-500 mr-1">Kunci Jawaban Terpilih:</span>
+                                    <span class="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 font-black text-xs flex items-center justify-center border border-emerald-300" x-text="questionStudio.questions[questionStudio.currentQuestionIndex].correctKey"></span>
+                                    <button 
+                                        type="button" 
+                                        @click="removeSingleQuestion(questionStudio.currentQuestionIndex)"
+                                        class="p-2 rounded-xl text-rose-500 hover:bg-rose-50 border border-rose-200 transition text-xs font-bold ml-2 cursor-pointer"
+                                        title="Hapus soal ini"
+                                    >
+                                        🗑 Hapus Soal
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- 1. Narasi Pertanyaan Soal -->
+                            <div class="space-y-2">
+                                <div class="flex items-center justify-between flex-wrap gap-2">
+                                    <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                        Teks Pertanyaan / Soal Fisika:
+                                    </label>
+                                    
+                                    <!-- Toolbar Simbol Cepat Fisika -->
+                                    <div class="flex items-center gap-1 flex-wrap">
+                                        <span class="text-[10px] text-slate-400 font-bold mr-1">Sisipkan Simbol:</span>
+                                        <button type="button" @click="insertSymbol('²')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">²</button>
+                                        <button type="button" @click="insertSymbol('³')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">³</button>
+                                        <button type="button" @click="insertSymbol('√')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">√</button>
+                                        <button type="button" @click="insertSymbol('π')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">π</button>
+                                        <button type="button" @click="insertSymbol('θ')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">θ</button>
+                                        <button type="button" @click="insertSymbol('µ')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">µ</button>
+                                        <button type="button" @click="insertSymbol('λ')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">λ</button>
+                                        <button type="button" @click="insertSymbol('Ω')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">Ω</button>
+                                        <button type="button" @click="insertSymbol('×10⁹')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-mono font-bold cursor-pointer">×10⁹</button>
+                                        <button type="button" @click="insertSymbol('<strong>teks tebal</strong>')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-mono cursor-pointer">&lt;b&gt;</button>
+                                    </div>
+                                </div>
+
+                                <textarea 
+                                    x-model="questionStudio.questions[questionStudio.currentQuestionIndex].text"
+                                    rows="4"
+                                    placeholder="Tuliskan narasi pertanyaan soal di sini. Contoh: Dua buah muatan titik q₁ = +4 µC dan q₂ = +9 µC terpisah pada jarak 30 cm di udara. Berapakah besar gaya tolak-menolak Coulomb di antara kedua muatan tersebut? (k = 9×10⁹ N·m²/C²)"
+                                    class="w-full p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:border-[#173F70] focus:ring-2 focus:ring-[#78A9DF]/20 outline-hidden leading-relaxed"
+                                ></textarea>
+                            </div>
+
+                            <!-- 2. Pilihan Ganda (A s/d E) -->
+                            <div class="space-y-3 pt-2">
+                                <div class="flex items-center justify-between">
+                                    <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                        Pilihan Ganda &amp; Kunci Jawaban Benar:
+                                    </label>
+                                    <span class="text-[11px] text-slate-500 font-medium">
+                                        Klik tombol bulat huruf untuk menandai <strong>kunci jawaban yang benar</strong>.
+                                    </span>
+                                </div>
+
+                                <div class="space-y-2.5">
+                                    <template x-for="(opt, optIdx) in questionStudio.questions[questionStudio.currentQuestionIndex].options" :key="opt.key">
+                                        <div 
+                                            class="flex items-center gap-3 p-3 rounded-2xl border-2 transition"
+                                            :class="questionStudio.questions[questionStudio.currentQuestionIndex].correctKey === opt.key ? 'border-emerald-500 bg-emerald-50/50 shadow-xs' : 'border-slate-200 hover:border-slate-300 bg-white'"
+                                        >
+                                            <!-- Tombol Selector Kunci Benar -->
+                                            <button 
+                                                type="button"
+                                                @click="questionStudio.questions[questionStudio.currentQuestionIndex].correctKey = opt.key"
+                                                class="w-8 h-8 rounded-xl font-black text-xs flex items-center justify-center transition shrink-0 cursor-pointer"
+                                                :class="questionStudio.questions[questionStudio.currentQuestionIndex].correctKey === opt.key ? 'bg-emerald-600 text-white shadow-xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'"
+                                                :title="'Tandai ' + opt.key + ' sebagai Kunci Jawaban Benar'"
+                                            >
+                                                <span x-text="opt.key"></span>
+                                            </button>
+
+                                            <!-- Input Teks Opsi -->
+                                            <input 
+                                                type="text" 
+                                                x-model="opt.text"
+                                                :placeholder="'Tulis pilihan jawaban ' + opt.key + '...'"
+                                                class="flex-1 bg-transparent border-none text-xs font-semibold text-slate-800 focus:outline-hidden"
+                                            />
+
+                                            <!-- Tag Kunci Jawaban -->
+                                            <span 
+                                                x-show="questionStudio.questions[questionStudio.currentQuestionIndex].correctKey === opt.key"
+                                                class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase tracking-wider shrink-0"
+                                            >
+                                                KUNCI BENAR ✓
+                                            </span>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+
+                            <!-- 3. Pembahasan & Rumus Cepat (Feedback Siswa) -->
+                            <div class="space-y-2 pt-2 border-t border-slate-100">
+                                <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                                    Pembahasan Soal, Langkah Solusi &amp; Rumus Cepat:
+                                </label>
+                                <textarea 
+                                    x-model="questionStudio.questions[questionStudio.currentQuestionIndex].explanation"
+                                    rows="3"
+                                    placeholder="Tuliskan pembahasan singkat atau rumus cepat. Contoh: Diketahui: q₁ = 4×10⁻⁶ C, q₂ = 9×10⁻⁶ C, r = 0,3 m. Menggunakan F = k·(q₁·q₂)/r² diperoleh F = 3,6 N tolak-menolak."
+                                    class="w-full p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:border-[#173F70] focus:ring-2 focus:ring-[#78A9DF]/20 outline-hidden leading-relaxed"
+                                ></textarea>
+                            </div>
+
+                            <!-- Action Bar Navigasi Antar Soal -->
+                            <div class="pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                                <div class="flex items-center gap-2">
+                                    <button 
+                                        type="button" 
+                                        @click="questionStudio.step = 1"
+                                        class="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition cursor-pointer"
+                                    >
+                                        ← Ubah CP &amp; TP
+                                    </button>
+
+                                    <button 
+                                        type="button" 
+                                        @click="questionStudio.currentQuestionIndex = Math.max(0, questionStudio.currentQuestionIndex - 1)"
+                                        :disabled="questionStudio.currentQuestionIndex === 0"
+                                        class="px-4 py-2.5 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                                        :class="questionStudio.currentQuestionIndex === 0 ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed' : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'"
+                                    >
+                                        <span>← Soal Sebelumnya</span>
+                                    </button>
+                                </div>
+
+                                <div class="flex items-center gap-2">
+                                    <template x-if="questionStudio.currentQuestionIndex < questionStudio.questions.length - 1">
+                                        <button 
+                                            type="button" 
+                                            @click="questionStudio.currentQuestionIndex++"
+                                            class="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                                        >
+                                            <span>Lanjut ke Soal Nomor <span x-text="questionStudio.currentQuestionIndex + 2"></span></span>
+                                            <span>→</span>
+                                        </button>
+                                    </template>
+
+                                    <button 
+                                        type="button" 
+                                        @click="saveQuestionsToDb()"
+                                        :disabled="questionStudio.isSaving"
+                                        class="px-6 py-2.5 rounded-xl bg-[#173F70] hover:bg-[#0D2545] text-white font-black text-xs transition flex items-center gap-2 shadow-md cursor-pointer active:scale-95"
+                                    >
+                                        <span x-show="!questionStudio.isSaving">💾 Simpan Seluruh Soal &amp; Terbitkan ke Siswa</span>
+                                        <span x-show="questionStudio.isSaving">Menyimpan ke Database...</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                        </div>
+                    </template>
+
+                </div>
+
+            </div>
+
         </div>
 
         <!-- ===================================================================== -->
@@ -1015,6 +2300,69 @@ function teacherStudioApp() {
                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                     <span>+ Buat Jadwal Sesi Baru</span>
                 </button>
+            </div>
+
+            <!-- LIVE SESSION LAUNCHER & PRESENSI CONTROL ROOM -->
+            <div class="bg-gradient-to-br from-[#173F70] to-[#0D2545] p-6 rounded-3xl text-white shadow-lg space-y-4 border border-[#78A9DF]/30">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
+                    <div class="flex items-center gap-3">
+                        <span class="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center justify-center text-xl">🔴</span>
+                        <div>
+                            <h4 class="font-black text-base text-white">Live Room Launcher &amp; Generator Presensi Siswa</h4>
+                            <p class="text-xs text-slate-300">Aktifkan sesi live agar tautan ruang belajar otomatis muncul di layar murid bersama kode kehadiran 4-digit.</p>
+                        </div>
+                    </div>
+                    <span class="text-xs font-mono text-[#E9B65F] bg-white/10 px-3 py-1 rounded-xl">Otomatis Terhubung ke Siswa</span>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <template x-for="session in liveSessionsList" :key="session.id">
+                        <div class="bg-white/10 p-5 rounded-2xl border border-white/10 flex flex-col justify-between space-y-3">
+                            <div>
+                                <div class="flex items-center justify-between">
+                                    <span class="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full"
+                                          :class="session.is_active ? 'bg-rose-500 text-white animate-pulse' : 'bg-white/20 text-slate-300'"
+                                          x-text="session.is_active ? '🔴 SEDANG BERLANGSUNG' : 'Belum Dimulai'"></span>
+                                    <span class="text-xs font-mono text-[#78A9DF]" x-text="session.session_time"></span>
+                                </div>
+                                <h5 class="font-black text-sm text-white mt-2" x-text="session.title"></h5>
+                                <p class="text-xs text-slate-300 mt-0.5" x-text="'Topik: ' + session.topic"></p>
+                            </div>
+
+                            <!-- Kode Presensi & Kehadiran -->
+                            <div class="p-3 bg-white/5 rounded-xl border border-white/10 flex items-center justify-between text-xs">
+                                <div>
+                                    <span class="text-[10px] text-slate-400 block font-bold">KODE PRESENSI SISWA:</span>
+                                    <span class="font-mono font-black text-base" :class="session.is_active ? 'text-[#E9B65F] tracking-widest' : 'text-slate-500'" x-text="session.attendance_code || '---'"></span>
+                                </div>
+                                <div class="text-right">
+                                    <span class="text-[10px] text-slate-400 block font-bold">SISWA HADIR:</span>
+                                    <span class="font-black text-emerald-400" x-text="(session.attendees?.length || 0) + ' Siswa Check-in'"></span>
+                                </div>
+                            </div>
+
+                            <div class="flex items-center gap-2 pt-1">
+                                <button 
+                                    type="button" 
+                                    @click="toggleLive(session)"
+                                    class="flex-1 py-2 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer shadow-xs active:scale-95"
+                                    :class="session.is_active ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-[#E9B65F] hover:bg-[#dfaa52] text-[#173F70]'"
+                                >
+                                    <span x-text="session.is_active ? '⏹️ Tutup Sesi Live' : '🔴 Mulai Sesi Live & Kode Presensi'"></span>
+                                </button>
+                                <a 
+                                    :href="session.meet_url" 
+                                    target="_blank"
+                                    class="px-3.5 py-2 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold transition flex items-center gap-1"
+                                    title="Buka Google Meet / Zoom"
+                                >
+                                    <span>Buka Meet</span>
+                                    <span>↗</span>
+                                </a>
+                            </div>
+                        </div>
+                    </template>
+                </div>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -1058,7 +2406,7 @@ function teacherStudioApp() {
                             </a>
                             <button 
                                 type="button" 
-                                onclick="navigator.clipboard.writeText('{{ $sch['link'] }}'); alert('Tautan kelas berhasil disalin!');"
+                                @click="navigator.clipboard.writeText('{{ $sch['link'] }}'); showToast('📋 Tautan kelas berhasil disalin ke clipboard!', 'success');"
                                 class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
                                 title="Salin Link Kelas"
                             >
@@ -1284,6 +2632,141 @@ function teacherStudioApp() {
             </div>
         </div>
 
+        <!-- ===================================================================== -->
+        <!-- TAB 5: KOTAK TANYA PR & DISKUSI FISIKA SISWA (Q&A KONSULTASI)         -->
+        <!-- ===================================================================== -->
+        <div x-show="activeTab === 'konsultasi'" class="space-y-6" style="display: none;">
+            
+            <!-- Header Tab Konsultasi -->
+            <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="text-2xl">💬</span>
+                        <h3 class="font-display font-black text-xl text-[#173F70]">Kotak Tanya PR &amp; Konsultasi Soal Sulit Siswa</h3>
+                    </div>
+                    <p class="text-xs text-slate-500 mt-1">Daftar pertanyaan dari siswa bimbel. Berikan pembahasan trik cepat dan rumus praktis agar siswa terbantu.</p>
+                </div>
+                
+                <!-- Filter Status -->
+                <div class="flex items-center gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200 text-xs">
+                    <button 
+                        type="button"
+                        @click="consultationFilter = 'all'"
+                        :class="consultationFilter === 'all' ? 'bg-white text-[#173F70] font-black shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                        class="px-3 py-1.5 rounded-xl transition cursor-pointer"
+                    >
+                        Semua (<span x-text="consultationsList.length"></span>)
+                    </button>
+                    <button 
+                        type="button"
+                        @click="consultationFilter = 'pending'"
+                        :class="consultationFilter === 'pending' ? 'bg-amber-400 text-slate-900 font-black shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                        class="px-3 py-1.5 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                    >
+                        <span>Menunggu</span>
+                        <span class="px-1.5 py-0.2 bg-amber-500/30 rounded-full text-[10px]" x-text="consultationsList.filter(c => c.status === 'pending').length"></span>
+                    </button>
+                    <button 
+                        type="button"
+                        @click="consultationFilter = 'answered'"
+                        :class="consultationFilter === 'answered' ? 'bg-emerald-600 text-white font-black shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                        class="px-3 py-1.5 rounded-xl transition cursor-pointer"
+                    >
+                        Selesai (<span x-text="consultationsList.filter(c => c.status === 'answered').length"></span>)
+                    </button>
+                </div>
+            </div>
+
+            <!-- List Konsultasi Siswa -->
+            <div class="space-y-4">
+                <template x-for="(c, cidx) in consultationsList.filter(item => consultationFilter === 'all' ? true : item.status === consultationFilter)" :key="c.id || cidx">
+                    <div class="bg-white rounded-3xl p-6 border-2 transition-all space-y-4 shadow-sm"
+                         :class="c.status === 'pending' ? 'border-amber-300 bg-amber-50/10' : 'border-slate-200'">
+                        
+                        <!-- Top Metadata -->
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                            <div class="flex items-center gap-3">
+                                <div class="w-10 h-10 rounded-2xl bg-[#173F70] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                                    <span x-text="(c.student_name || 'S').substring(0, 2).toUpperCase()"></span>
+                                </div>
+                                <div>
+                                    <h4 class="font-black text-sm text-slate-900" x-text="c.student_name"></h4>
+                                    <p class="text-[11px] text-slate-500" x-text="'Topik: ' + (c.topic || 'Fisika Umum') + ' • ' + (c.created_at ? new Date(c.created_at).toLocaleString('id-ID') : 'Baru saja')"></p>
+                                </div>
+                            </div>
+                            <div>
+                                <span 
+                                    class="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1.5"
+                                    :class="c.status === 'pending' ? 'bg-amber-100 text-amber-800 border border-amber-300' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'"
+                                >
+                                    <span class="w-2 h-2 rounded-full" :class="c.status === 'pending' ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'"></span>
+                                    <span x-text="c.status === 'pending' ? 'Menunggu Pembahasan Guru' : 'Sudah Diberi Jawaban ✓'"></span>
+                                </span>
+                            </div>
+                        </div>
+
+                        <!-- Question Body -->
+                        <div class="bg-[#FAF7F2] p-4 rounded-2xl border border-slate-200/80 space-y-2">
+                            <span class="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Pertanyaan Soal Siswa:</span>
+                            <p class="text-xs sm:text-sm text-slate-800 font-medium leading-relaxed whitespace-pre-line" x-text="c.question_text"></p>
+                        </div>
+
+                        <!-- Existing Answer -->
+                        <template x-if="c.teacher_answer">
+                            <div class="bg-emerald-50/70 p-4 rounded-2xl border border-emerald-200 space-y-2">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-[10px] font-black text-emerald-800 uppercase tracking-wide flex items-center gap-1.5">
+                                        <span>💡</span>
+                                        <span>Pembahasan &amp; Trik Cepat dari Tentor:</span>
+                                    </span>
+                                    <button 
+                                        type="button" 
+                                        @click="openAnswerConsultation(c)"
+                                        class="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
+                                    >
+                                        Edit Pembahasan
+                                    </button>
+                                </div>
+                                <p class="text-xs sm:text-sm text-emerald-950 font-normal leading-relaxed whitespace-pre-line" x-text="c.teacher_answer"></p>
+                            </div>
+                        </template>
+
+                        <!-- Answer Input Form (if pending or being answered) -->
+                        <div x-show="!c.teacher_answer || (activeConsultation && activeConsultation.id === c.id)" class="pt-2 space-y-3">
+                            <label class="block text-xs font-bold text-[#173F70]">
+                                Tuliskan Jawaban &amp; Rumus Solusi Cepat:
+                            </label>
+                            <textarea 
+                                x-model="consultationAnswerText"
+                                rows="3"
+                                placeholder="Tuliskan langkah penyelesaian konsep, trik cepat, dan rumus praktis untuk siswa ini..."
+                                class="w-full p-3.5 rounded-2xl border border-slate-200 text-xs text-slate-800 focus:border-[#173F70] focus:ring-2 focus:ring-[#78A9DF]/20 outline-hidden"
+                            ></textarea>
+                            <div class="flex items-center justify-end gap-2">
+                                <button 
+                                    type="button" 
+                                    @click="activeConsultation = c; submitConsultationAnswer()"
+                                    :disabled="isAnswering"
+                                    class="px-5 py-2.5 rounded-xl bg-[#173F70] hover:bg-[#0D2545] text-white font-black text-xs transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                                >
+                                    <span x-show="!isAnswering">🚀 Kirim Pembahasan ke Siswa</span>
+                                    <span x-show="isAnswering">Mengirim...</span>
+                                </button>
+                            </div>
+                        </div>
+
+                    </div>
+                </template>
+
+                <div x-show="consultationsList.length === 0" class="p-12 text-center bg-white rounded-3xl border border-slate-200 text-slate-500 space-y-2">
+                    <span class="text-4xl block">🎉</span>
+                    <p class="font-bold text-sm text-slate-800">Belum ada pertanyaan PR yang diajukan siswa.</p>
+                    <p class="text-xs text-slate-400">Pertanyaan baru dari siswa bimbel akan langsung otomatis muncul di halaman ini.</p>
+                </div>
+            </div>
+
+        </div>
+
         </main>
     </div>
 
@@ -1366,6 +2849,18 @@ function teacherStudioApp() {
                     <span x-show="activeManageModule?.video_url" class="w-2 h-2 rounded-full bg-blue-400"></span>
                 </button>
 
+                <!-- 4. Lab PhET -->
+                <button 
+                    type="button"
+                    @click="activeManageStep = 'phet'"
+                    :class="activeManageStep === 'phet' ? 'bg-[#173F70] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'"
+                    class="px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                    <span>🧪</span>
+                    <span>4. Lab Virtual PhET</span>
+                    <span x-show="activeManageModule?.phet_url" class="w-2 h-2 rounded-full bg-indigo-400"></span>
+                </button>
+
                 <!-- 4. Latihan -->
                 <button 
                     type="button"
@@ -1446,6 +2941,15 @@ function teacherStudioApp() {
                         <div class="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 text-[11px] leading-relaxed">
                             💡 Soal Pre-Test telah otomatis tersinkronisasi ke ruang ujian murid (maksimal 3-5 pertanyaan per bab untuk evaluasi awal yang ringkas dan efektif).
                         </div>
+
+                        <button 
+                            type="button" 
+                            @click="showManageModal = false; openQuestionStudio(activeManageModule, 'pretest')"
+                            class="w-full py-3 rounded-xl bg-[#173F70] hover:bg-[#0D2545] text-white font-black text-xs transition flex items-center justify-center gap-2 shadow-xs cursor-pointer active:scale-95"
+                        >
+                            <span>✍️ Buka Studio Pembuat Soal, CP &amp; TP Pre-Test</span>
+                            <span>→</span>
+                        </button>
                     </div>
                 </div>
 
@@ -1576,7 +3080,56 @@ function teacherStudioApp() {
                     </template>
                 </div>
 
-                <!-- TAB KONTEN 4: LATIHAN SOAL HOTS -->
+                <!-- TAB KONTEN 4: LAB VIRTUAL PhET -->
+                <div x-show="activeManageStep === 'phet'" class="space-y-4">
+                    <div class="bg-indigo-50/70 p-4 rounded-2xl border border-indigo-200 flex items-start gap-3">
+                        <span class="text-xl">🧪</span>
+                        <div>
+                            <h4 class="font-bold text-xs text-indigo-950 uppercase tracking-wide">Tahap 4: Laboratorium Virtual PhET Interactive</h4>
+                            <p class="text-xs text-indigo-900 mt-0.5">Siswa dapat langsung mengutak-atik percobaan virtual fisika interaktif (mengubah muatan, jarak, gaya) di dalam aplikasi.</p>
+                        </div>
+                    </div>
+
+                    <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-800 mb-1">Tautan Embed Simulasi PhET (HTML5):</label>
+                            <input 
+                                type="text" 
+                                name="phet_url"
+                                id="manage_phet_url"
+                                :value="activeManageModule?.phet_url"
+                                placeholder="https://phet.colorado.edu/sims/html/.../latest/..._all.html"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs bg-white text-slate-900 focus:border-[#173F70] focus:ring-2 focus:ring-[#78A9DF]/20 outline-hidden font-mono"
+                            />
+                        </div>
+
+                        <div>
+                            <span class="text-[10px] font-bold text-slate-500 uppercase block mb-1.5">Pilih Cepat Simulasi PhET Sesuai Topik:</span>
+                            <div class="flex flex-wrap gap-1.5">
+                                <button type="button" @click="document.getElementById('manage_phet_url').value = 'https://phet.colorado.edu/sims/html/coulombs-law/latest/coulombs-law_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">⚡ Hukum Coulomb</button>
+                                <button type="button" @click="document.getElementById('manage_phet_url').value = 'https://phet.colorado.edu/sims/html/charges-and-fields/latest/charges-and-fields_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">🧲 Medan &amp; Potensial</button>
+                                <button type="button" @click="document.getElementById('manage_phet_url').value = 'https://phet.colorado.edu/sims/html/circuit-construction-kit-dc/latest/circuit-construction-kit-dc_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">💡 Rangkaian Listrik DC</button>
+                                <button type="button" @click="document.getElementById('manage_phet_url').value = 'https://phet.colorado.edu/sims/html/forces-and-motion-basics/latest/forces-and-motion-basics_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">⚖️ Gaya &amp; Gerak Newton</button>
+                                <button type="button" @click="document.getElementById('manage_phet_url').value = 'https://phet.colorado.edu/sims/html/under-pressure/latest/under-pressure_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">🎈 Tekanan Fluida</button>
+                                <button type="button" @click="document.getElementById('manage_phet_url').value = 'https://phet.colorado.edu/sims/html/wave-on-a-string/latest/wave-on-a-string_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">🌊 Gelombang Tali</button>
+                            </div>
+                        </div>
+
+                        <div class="pt-2 flex items-center justify-between">
+                            <button 
+                                type="button" 
+                                @click="openPhetPreview(document.getElementById('manage_phet_url').value || activeManageModule?.phet_url, 'Uji Coba Simulasi: ' + activeManageModule?.title)"
+                                class="px-4 py-2 bg-indigo-100 hover:bg-indigo-200 text-indigo-900 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                            >
+                                <span>🧪 Uji Coba Simulasi Langsung</span>
+                                <span>↗</span>
+                            </button>
+                            <span class="text-[11px] text-slate-400">Tekan "Simpan Pembaruan" di bawah untuk menerapkan link ke murid.</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB KONTEN 5: LATIHAN SOAL HOTS -->
                 <div x-show="activeManageStep === 'latihan'" class="space-y-4">
                     <div class="bg-amber-50/70 p-4 rounded-2xl border border-amber-200 flex items-start gap-3">
                         <span class="text-xl">✍️</span>
@@ -1630,6 +3183,15 @@ function teacherStudioApp() {
                             <p class="font-bold text-slate-800">• Durasi Waktu: 15 Menit</p>
                             <p class="font-bold text-slate-800">• Reward Selesai: +50 XP &amp; Tercatat di Rapor Belajar</p>
                         </div>
+
+                        <button 
+                            type="button" 
+                            @click="showManageModal = false; openQuestionStudio(activeManageModule, 'posttest')"
+                            class="w-full py-3 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-black text-xs transition flex items-center justify-center gap-2 shadow-xs cursor-pointer active:scale-95"
+                        >
+                            <span>🎯 Buka Studio Pembuat Soal, CP &amp; TP Post-Test</span>
+                            <span>→</span>
+                        </button>
                     </div>
                 </div>
 
@@ -1677,7 +3239,8 @@ function teacherStudioApp() {
     </div>
 
     <!-- ========================================================================= -->
-    <!-- MODAL 1: FORM TAMBAH MODUL AJAR (DENGAN UPLOAD PDF & VIDEO)               -->
+
+<!-- MODAL 1: FORM TAMBAH MODUL AJAR (DENGAN UPLOAD PDF & VIDEO)               -->
     <!-- ========================================================================= -->
     <div 
         x-show="showCreateModal" 
@@ -1850,6 +3413,40 @@ function teacherStudioApp() {
                     </div>
                 </div>
 
+                <!-- SECTION: ATTACH LAB VIRTUAL PhET -->
+                <div class="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-200/80 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2 text-indigo-950 font-bold text-xs">
+                            <span class="text-base">🧪</span>
+                            <span>Simulasi Virtual Lab PhET Interactive (University of Colorado)</span>
+                        </div>
+                        <span class="text-[10px] font-mono text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full font-bold">Laboratorium Digital</span>
+                    </div>
+
+                    <div>
+                        <label class="block text-[10px] text-indigo-900 uppercase font-bold mb-1">Tautan Embed Simulasi PhET (HTML5)</label>
+                        <input 
+                            type="text" 
+                            name="phet_url" 
+                            id="create_phet_url"
+                            placeholder="https://phet.colorado.edu/sims/html/.../latest/..._all.html" 
+                            class="w-full px-3 py-2 rounded-xl border border-indigo-200 text-xs font-normal text-slate-900 bg-white"
+                        />
+                    </div>
+
+                    <div>
+                        <span class="text-[10px] font-bold text-indigo-900 uppercase block mb-1.5">Pilihan Cepat Simulasi PhET Populer:</span>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button type="button" onclick="document.getElementById('create_phet_url').value = 'https://phet.colorado.edu/sims/html/coulombs-law/latest/coulombs-law_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">⚡ Hukum Coulomb</button>
+                            <button type="button" onclick="document.getElementById('create_phet_url').value = 'https://phet.colorado.edu/sims/html/charges-and-fields/latest/charges-and-fields_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">🧲 Medan &amp; Potensial</button>
+                            <button type="button" onclick="document.getElementById('create_phet_url').value = 'https://phet.colorado.edu/sims/html/circuit-construction-kit-dc/latest/circuit-construction-kit-dc_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">💡 Rangkaian Listrik DC</button>
+                            <button type="button" onclick="document.getElementById('create_phet_url').value = 'https://phet.colorado.edu/sims/html/forces-and-motion-basics/latest/forces-and-motion-basics_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">⚖️ Dinamika Gerak Newton</button>
+                            <button type="button" onclick="document.getElementById('create_phet_url').value = 'https://phet.colorado.edu/sims/html/under-pressure/latest/under-pressure_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">🎈 Tekanan Fluida</button>
+                            <button type="button" onclick="document.getElementById('create_phet_url').value = 'https://phet.colorado.edu/sims/html/wave-on-a-string/latest/wave-on-a-string_all.html'" class="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-[10px] font-bold transition">🌊 Gelombang Tali</button>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
                     <button 
                         @click="showCreateModal = false" 
@@ -1870,7 +3467,9 @@ function teacherStudioApp() {
     </div>
 
     <!-- ========================================================================= -->
-    <!-- MODAL 2: FORM EDIT MODUL AJAR                                             -->
+    
+
+<!-- MODAL 2: FORM EDIT MODUL AJAR                                             -->
     <!-- ========================================================================= -->
     <div 
         x-show="showEditModal" 
@@ -2025,6 +3624,26 @@ function teacherStudioApp() {
                     />
                 </div>
 
+                <!-- Update PhET -->
+                <div class="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-200/80 space-y-2">
+                    <label class="block text-[11px] font-bold text-indigo-950 uppercase">Ganti / Lampirkan Simulasi PhET</label>
+                    <input 
+                        type="text" 
+                        name="phet_url" 
+                        id="edit_phet_url"
+                        :value="editingModule?.phet_url"
+                        placeholder="https://phet.colorado.edu/sims/html/.../latest/..._all.html" 
+                        class="w-full px-3 py-2 rounded-xl border border-indigo-200 text-xs font-normal text-slate-900 bg-white"
+                    />
+                    <div class="flex flex-wrap gap-1 pt-1">
+                        <button type="button" onclick="document.getElementById('edit_phet_url').value = 'https://phet.colorado.edu/sims/html/coulombs-law/latest/coulombs-law_all.html'" class="px-2 py-0.5 bg-white text-indigo-900 border border-indigo-200 rounded text-[9.5px] font-bold">⚡ Coulomb</button>
+                        <button type="button" onclick="document.getElementById('edit_phet_url').value = 'https://phet.colorado.edu/sims/html/charges-and-fields/latest/charges-and-fields_all.html'" class="px-2 py-0.5 bg-white text-indigo-900 border border-indigo-200 rounded text-[9.5px] font-bold">🧲 Medan Listrik</button>
+                        <button type="button" onclick="document.getElementById('edit_phet_url').value = 'https://phet.colorado.edu/sims/html/circuit-construction-kit-dc/latest/circuit-construction-kit-dc_all.html'" class="px-2 py-0.5 bg-white text-indigo-900 border border-indigo-200 rounded text-[9.5px] font-bold">💡 Rangkaian DC</button>
+                        <button type="button" onclick="document.getElementById('edit_phet_url').value = 'https://phet.colorado.edu/sims/html/forces-and-motion-basics/latest/forces-and-motion-basics_all.html'" class="px-2 py-0.5 bg-white text-indigo-900 border border-indigo-200 rounded text-[9.5px] font-bold">⚖️ Newton</button>
+                        <button type="button" onclick="document.getElementById('edit_phet_url').value = 'https://phet.colorado.edu/sims/html/under-pressure/latest/under-pressure_all.html'" class="px-2 py-0.5 bg-white text-indigo-900 border border-indigo-200 rounded text-[9.5px] font-bold">🎈 Fluida</button>
+                    </div>
+                </div>
+
                 <div class="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
                     <button 
                         @click="showEditModal = false" 
@@ -2045,7 +3664,9 @@ function teacherStudioApp() {
     </div>
 
     <!-- ========================================================================= -->
-    <!-- MODAL 3: RAPOR RESMI EDUFISIKA & SIAP CETAK                               -->
+    
+
+<!-- MODAL 3: RAPOR RESMI EDUFISIKA & SIAP CETAK                               -->
     <!-- ========================================================================= -->
     <div 
         x-show="showRaporModal" 
@@ -2183,6 +3804,590 @@ function teacherStudioApp() {
                 </div>
             </div>
 
+        </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    
+
+<!-- MODAL 4: VIRTUAL LAB PhET INTERACTIVE SIMULATION PREVIEW                  -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="showPhetModal" 
+        x-transition:enter="transition ease-out duration-300"
+        x-transition:enter-start="opacity-0"
+        x-transition:enter-end="opacity-100"
+        x-transition:leave="transition ease-in duration-200"
+        x-transition:leave-start="opacity-100"
+        x-transition:leave-end="opacity-0"
+        class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-md"
+        style="display: none;"
+    >
+        <div 
+            @click.away="showPhetModal = false" 
+            class="bg-white w-full max-w-5xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        >
+            <!-- Header -->
+            <div class="px-6 py-4 bg-[#173F70] text-white flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <span class="w-8 h-8 rounded-xl bg-white/10 flex items-center justify-center text-lg">🧪</span>
+                    <div>
+                        <h3 class="font-black text-sm sm:text-base text-white" x-text="activePhetTitle || 'Simulasi Virtual Lab PhET'"></h3>
+                        <p class="text-[11px] text-[#78A9DF]">University of Colorado Boulder • Interactive HTML5 Laboratory</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2">
+                    <a 
+                        :href="activePhetUrl" 
+                        target="_blank"
+                        class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition flex items-center gap-1"
+                        title="Buka Layar Penuh di Tab Baru"
+                    >
+                        <span>Fullscreen</span>
+                        <span>↗</span>
+                    </a>
+                    <button 
+                        type="button" 
+                        @click="showPhetModal = false" 
+                        class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center font-bold text-sm transition cursor-pointer"
+                    >
+                        ✕
+                    </button>
+                </div>
+            </div>
+
+            <!-- Frame -->
+            <div class="flex-1 bg-slate-900 min-h-[500px]">
+                <iframe 
+                    :src="activePhetUrl" 
+                    class="w-full h-[550px] border-0"
+                    allowfullscreen
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                ></iframe>
+            </div>
+
+            <!-- Footer -->
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
+                <span>Siswa dapat bereksperimen langsung di modul ini tanpa instalasi apa pun.</span>
+                <button 
+                    type="button" 
+                    @click="showPhetModal = false"
+                    class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl font-bold transition cursor-pointer"
+                >
+                    Tutup Simulasi
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- MODAL 5: AI CO-PILOT PEMBUAT DRAF SOAL HOTS & PEMBAHASAN UTBK             -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="showAiModal" 
+        x-transition:enter="transition ease-out duration-300"
+        x-transition:enter-start="opacity-0"
+        x-transition:enter-end="opacity-100"
+        x-transition:leave="transition ease-in duration-200"
+        x-transition:leave-start="opacity-100"
+        x-transition:leave-end="opacity-0"
+        class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-md"
+        style="display: none;"
+    >
+        <div 
+            @click.away="showAiModal = false" 
+            class="bg-white w-full max-w-4xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        >
+            <!-- Header AI -->
+            <div class="px-6 py-4 bg-gradient-to-r from-purple-700 via-indigo-700 to-[#173F70] text-white flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <span class="w-9 h-9 rounded-2xl bg-white/20 flex items-center justify-center text-xl shadow-xs">✨</span>
+                    <div>
+                        <h3 class="font-black text-sm sm:text-base text-white">AI Co-Pilot: Generator Soal HOTS &amp; Pembahasan UTBK</h3>
+                        <p class="text-[11px] text-purple-200">Asisten cerdas perancang draf soal kurikulum fisika standar SNBT</p>
+                    </div>
+                </div>
+                <button 
+                    type="button" 
+                    @click="showAiModal = false" 
+                    class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center font-bold text-sm transition cursor-pointer"
+                >
+                    ✕
+                </button>
+            </div>
+
+            <!-- Parameters -->
+            <div class="p-6 bg-purple-50/40 border-b border-purple-100 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                    <label class="block text-[10px] font-black uppercase text-purple-900 tracking-wider mb-1">Topik Fisika / Sub-Bab</label>
+                    <input 
+                        type="text" 
+                        x-model="aiTopic"
+                        placeholder="Contoh: Hukum Coulomb, Medan Listrik..."
+                        class="w-full px-3 py-2 rounded-xl border border-purple-200 bg-white text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-purple-400 outline-hidden"
+                    />
+                </div>
+                <div>
+                    <label class="block text-[10px] font-black uppercase text-purple-900 tracking-wider mb-1">Level Kesulitan Kognitif</label>
+                    <select 
+                        x-model="aiDifficulty"
+                        class="w-full px-3 py-2 rounded-xl border border-purple-200 bg-white text-xs font-bold text-slate-800 focus:ring-2 focus:ring-purple-400 outline-hidden"
+                    >
+                        <option value="C3">C3 - Penerapan Rumus &amp; Konsep</option>
+                        <option value="C4" selected>C4 - Analisis HOTS Standar UTBK</option>
+                        <option value="C5">C5 - Evaluasi Kritis &amp; Variabel Jamak</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[10px] font-black uppercase text-purple-900 tracking-wider mb-1">Jumlah Butir Soal</label>
+                    <div class="flex items-center gap-2">
+                        <select 
+                            x-model="aiCount"
+                            class="flex-1 px-3 py-2 rounded-xl border border-purple-200 bg-white text-xs font-bold text-slate-800 focus:ring-2 focus:ring-purple-400 outline-hidden"
+                        >
+                            <option value="1">1 Butir Soal</option>
+                            <option value="2">2 Butir Soal</option>
+                            <option value="3" selected>3 Butir Soal</option>
+                            <option value="5">5 Butir Soal</option>
+                        </select>
+                        <button 
+                            type="button"
+                            @click="submitAiGenerator()"
+                            :disabled="aiLoading"
+                            class="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-black text-xs transition flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95"
+                        >
+                            <span x-show="!aiLoading">⚡ Generate</span>
+                            <span x-show="aiLoading">Menyusun...</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Result Body -->
+            <div class="p-6 overflow-y-auto space-y-4 flex-1 max-h-[50vh]">
+                <div x-show="aiLoading" class="py-12 text-center space-y-3">
+                    <div class="w-10 h-10 border-4 border-purple-200 border-t-purple-600 rounded-full animate-spin mx-auto"></div>
+                    <p class="text-xs font-bold text-purple-900">AI Co-Pilot sedang merumuskan draf soal dan langkah pembahasannya...</p>
+                </div>
+
+                <div x-show="!aiLoading && aiGeneratedList.length === 0" class="py-12 text-center text-slate-400 space-y-2">
+                    <span class="text-4xl block">✨</span>
+                    <p class="font-bold text-sm text-slate-700">Siap Menyusun Draf Soal Otomatis</p>
+                    <p class="text-xs text-slate-500">Klik tombol "Generate" di atas untuk menghasilkan soal berstandar UTBK lengkap dengan opsi A-E dan pembahasannya.</p>
+                </div>
+
+                <template x-for="(q, idx) in aiGeneratedList" :key="idx">
+                    <div class="p-5 rounded-2xl bg-white border-2 border-purple-200 shadow-xs space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="font-black text-xs text-purple-900 bg-purple-100 px-3 py-1 rounded-full" x-text="'Soal #' + (idx + 1) + ' (' + aiDifficulty + ' HOTS)'"></span>
+                            <span class="text-xs font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full" x-text="'Kunci: Opsi ' + q.correctKey"></span>
+                        </div>
+                        <p class="text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed" x-text="q.text"></p>
+                        
+                        <!-- Pilihan Jawaban -->
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            <template x-for="opt in q.options" :key="opt.key">
+                                <div class="p-2.5 rounded-xl border text-xs flex items-center gap-2"
+                                     :class="opt.key === q.correctKey ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-bold' : 'border-slate-200 bg-slate-50 text-slate-700'">
+                                    <span class="w-5 h-5 rounded-lg flex items-center justify-center text-[10px] font-black"
+                                          :class="opt.key === q.correctKey ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'"
+                                          x-text="opt.key"></span>
+                                    <span x-text="opt.text"></span>
+                                </div>
+                            </template>
+                        </div>
+
+                        <!-- Pembahasan -->
+                        <div class="p-3 bg-purple-50/60 rounded-xl border border-purple-100 text-[11px] text-purple-950 leading-relaxed">
+                            <strong class="font-bold block text-purple-900 mb-0.5">Langkah Pembahasan &amp; Trik Cepat:</strong>
+                            <span x-text="q.explanation"></span>
+                        </div>
+                    </div>
+                </template>
+            </div>
+
+            <!-- Footer AI -->
+            <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+                <span class="text-xs text-slate-500" x-text="aiGeneratedList.length > 0 ? (aiGeneratedList.length + ' butir soal berhasil dirumuskan.') : 'Pilih topik dan klik generate.'"></span>
+                <div class="flex items-center gap-2">
+                    <button 
+                        type="button" 
+                        @click="showAiModal = false"
+                        class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl font-bold text-xs transition cursor-pointer"
+                    >
+                        Tutup
+                    </button>
+                    <button 
+                        type="button" 
+                        x-show="aiGeneratedList.length > 0"
+                        @click="applyAiQuestionsToStudio()"
+                        class="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-black text-xs rounded-xl transition flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95"
+                    >
+                        <span>📥 Masukkan Seluruh Soal ke Studio</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- MODAL 6: ANALISIS BUTIR SOAL, DISTRAKTOR & EFEKTIVITAS N-GAIN             -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="showAnalysisModal" 
+        x-transition:enter="transition ease-out duration-300"
+        x-transition:enter-start="opacity-0"
+        x-transition:enter-end="opacity-100"
+        x-transition:leave="transition ease-in duration-200"
+        x-transition:leave-start="opacity-100"
+        x-transition:leave-end="opacity-0"
+        class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-md"
+        style="display: none;"
+    >
+        <div 
+            @click.away="showAnalysisModal = false" 
+            class="bg-white w-full max-w-4xl rounded-3xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        >
+            <!-- Header -->
+            <div class="px-6 py-4 bg-[#173F70] text-white flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <span class="w-9 h-9 rounded-2xl bg-amber-400 text-[#173F70] flex items-center justify-center font-black text-lg shadow-xs">📊</span>
+                    <div>
+                        <h3 class="font-black text-sm sm:text-base text-white">Analisis Butir Soal &amp; Skor Efektivitas Belajar (N-Gain)</h3>
+                        <p class="text-[11px] text-[#78A9DF]" x-text="'Modul: ' + (currentAnalysis?.module_title || 'Evaluasi Asesmen')"></p>
+                    </div>
+                </div>
+                <button 
+                    type="button" 
+                    @click="showAnalysisModal = false" 
+                    class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center font-bold text-sm transition cursor-pointer"
+                >
+                    ✕
+                </button>
+            </div>
+
+            <!-- N-Gain Metrics Card -->
+            <div class="p-6 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div class="bg-white p-4 rounded-2xl border border-slate-200 text-center shadow-xs">
+                    <span class="text-[10px] font-black text-slate-500 uppercase tracking-wider block">Rata-rata Pre-Test</span>
+                    <span class="text-2xl font-black text-blue-800" x-text="(currentAnalysis?.pretest_avg || 45) + ' / 100'"></span>
+                    <p class="text-[10px] text-slate-400 mt-0.5">Pemahaman awal sebelum materi</p>
+                </div>
+                <div class="bg-white p-4 rounded-2xl border border-slate-200 text-center shadow-xs">
+                    <span class="text-[10px] font-black text-slate-500 uppercase tracking-wider block">Rata-rata Post-Test</span>
+                    <span class="text-2xl font-black text-emerald-700" x-text="(currentAnalysis?.posttest_avg || 84.5) + ' / 100'"></span>
+                    <p class="text-[10px] text-slate-400 mt-0.5">Evaluasi akhir kelulusan bab</p>
+                </div>
+                <div class="bg-gradient-to-br from-amber-50 to-amber-100/80 p-4 rounded-2xl border border-amber-200 text-center shadow-xs">
+                    <span class="text-[10px] font-black text-amber-900 uppercase tracking-wider block">Indeks Efektivitas N-Gain</span>
+                    <div class="flex items-center justify-center gap-2 mt-0.5">
+                        <span class="text-2xl font-black text-[#173F70]" x-text="currentAnalysis?.n_gain || '0.72'"></span>
+                        <span class="px-2 py-0.5 bg-[#173F70] text-[#E9B65F] rounded-full text-[10px] font-black" x-text="currentAnalysis?.n_gain_category || 'Tinggi'"></span>
+                    </div>
+                    <p class="text-[10px] text-amber-800 mt-0.5 font-semibold">Metode pembelajaran sangat efektif!</p>
+                </div>
+            </div>
+
+            <!-- Table of Item Analysis -->
+            <div class="p-6 overflow-y-auto space-y-4 flex-1 max-h-[50vh]">
+                <div x-show="analysisLoading" class="py-12 text-center">
+                    <div class="w-8 h-8 border-4 border-slate-300 border-t-[#173F70] rounded-full animate-spin mx-auto"></div>
+                    <p class="text-xs text-slate-500 mt-2">Menghitung daya beda dan tingkat kesukaran soal...</p>
+                </div>
+
+                <div x-show="!analysisLoading">
+                    <table class="w-full text-left text-xs">
+                        <thead>
+                            <tr class="border-b border-slate-200 text-slate-400 font-bold uppercase text-[10px]">
+                                <th class="pb-3 w-12">No</th>
+                                <th class="pb-3">Teks Pertanyaan</th>
+                                <th class="pb-3 text-center w-16">Kunci</th>
+                                <th class="pb-3 text-center w-28">Kesukaran</th>
+                                <th class="pb-3 w-36">Distribusi Pengecoh</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <template x-for="item in currentAnalysis?.item_analysis || []" :key="item.number">
+                                <tr class="hover:bg-slate-50 transition">
+                                    <td class="py-3 font-bold text-slate-900" x-text="'#' + item.number"></td>
+                                    <td class="py-3 pr-4">
+                                        <p class="font-medium text-slate-800" x-text="item.text"></p>
+                                        <p class="text-[10px] text-amber-700 italic mt-0.5" x-text="'Catatan: ' + item.misconception"></p>
+                                    </td>
+                                    <td class="py-3 text-center">
+                                        <span class="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 font-black text-xs inline-flex items-center justify-center" x-text="item.correctKey"></span>
+                                    </td>
+                                    <td class="py-3 text-center">
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                              :class="item.difficulty_percent >= 70 ? 'bg-blue-100 text-blue-800' : (item.difficulty_percent >= 40 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800')"
+                                              x-text="item.difficulty_percent + '% (' + item.difficulty_label + ')'"></span>
+                                    </td>
+                                    <td class="py-3">
+                                        <div class="flex items-center gap-1 font-mono text-[9px]">
+                                            <span :class="item.correctKey === 'A' ? 'font-black text-emerald-600' : 'text-slate-400'" x-text="'A:' + (item.distractors?.A || 0) + '%'"></span>
+                                            <span :class="item.correctKey === 'B' ? 'font-black text-emerald-600' : 'text-slate-400'" x-text="'B:' + (item.distractors?.B || 0) + '%'"></span>
+                                            <span :class="item.correctKey === 'C' ? 'font-black text-emerald-600' : 'text-slate-400'" x-text="'C:' + (item.distractors?.C || 0) + '%'"></span>
+                                            <span :class="item.correctKey === 'D' ? 'font-black text-emerald-600' : 'text-slate-400'" x-text="'D:' + (item.distractors?.D || 0) + '%'"></span>
+                                            <span :class="item.correctKey === 'E' ? 'font-black text-emerald-600' : 'text-slate-400'" x-text="'E:' + (item.distractors?.E || 0) + '%'"></span>
+                                        </div>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Footer -->
+            <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
+                <span>Dihitung otomatis berdasarkan capaian evaluasi pre-test dan post-test siswa bimbel.</span>
+                <button 
+                    type="button" 
+                    @click="showAnalysisModal = false"
+                    class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl font-bold transition cursor-pointer"
+                >
+                    Tutup Analisis
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- 8. MODAL POPUP: NOTIFIKASI SOAL BELUM LENGKAP (IN-APP MODAL MODERN)       -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="unfilledDialog.show" 
+        x-cloak
+        class="fixed inset-0 z-[100] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4"
+        x-transition:enter="ease-out duration-300"
+        x-transition:enter-start="opacity-0 scale-95"
+        x-transition:enter-end="opacity-100 scale-100"
+        x-transition:leave="ease-in duration-200"
+        x-transition:leave-start="opacity-100 scale-100"
+        x-transition:leave-end="opacity-0 scale-95"
+    >
+        <div 
+            @click.away="closeUnfilledDialogAndNavigate()" 
+            class="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden text-left relative animate-in fade-in zoom-in-95 duration-200"
+        >
+            <!-- Top Banner Header -->
+            <div class="bg-gradient-to-r from-amber-500/15 via-amber-100/40 to-amber-500/10 border-b border-amber-200/80 px-6 py-5 flex items-start gap-4">
+                <div class="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center font-black text-2xl shadow-md shadow-amber-500/30 shrink-0 ring-4 ring-amber-100">
+                    ⚠️
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[10px] uppercase tracking-wider">
+                            Pemberitahuan
+                        </span>
+                        <span class="text-[11px] font-bold text-amber-900" x-text="unfilledDialog.unfilledCount + ' Soal Belum Lengkap'"></span>
+                    </div>
+                    <h3 class="text-lg font-black text-slate-900 tracking-tight mt-1">
+                        Ada Soal Yang Masih Kosong
+                    </h3>
+                    <p class="text-xs text-slate-600 mt-0.5">
+                        Draf butir soal berikut belum memiliki isi pertanyaan.
+                    </p>
+                </div>
+                <button 
+                    type="button" 
+                    @click="closeUnfilledDialogAndNavigate()" 
+                    class="w-8 h-8 rounded-xl bg-slate-200/70 hover:bg-slate-300 text-slate-700 flex items-center justify-center font-bold text-xs transition cursor-pointer"
+                    title="Tutup & Lengkapi"
+                >
+                    ✕
+                </button>
+            </div>
+
+            <!-- Body Details -->
+            <div class="p-6 space-y-4">
+                <div>
+                    <p class="text-xs font-semibold text-slate-700 mb-2">
+                        Nomor soal yang masih belum ditulis pertanyaannya:
+                    </p>
+                    <div class="flex flex-wrap gap-1.5 p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl max-h-32 overflow-y-auto custom-scroll">
+                        <template x-for="num in unfilledDialog.unfilledNumbers" :key="num">
+                            <span class="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-black shadow-2xs">
+                                <span>📝</span>
+                                <span x-text="'Soal No. ' + num"></span>
+                            </span>
+                        </template>
+                    </div>
+                </div>
+
+                <div class="p-4 bg-blue-50/80 border border-blue-200/80 rounded-2xl flex items-start gap-3">
+                    <span class="text-lg shrink-0">💡</span>
+                    <div class="text-xs text-blue-900 space-y-1">
+                        <p class="font-bold text-[#173F70]">
+                            Apakah Anda ingin menyimpan <span class="underline text-blue-700" x-text="unfilledDialog.filledCount + ' butir soal'"></span> yang sudah selesai ditulis saja?
+                        </p>
+                        <p class="text-slate-600 leading-relaxed text-[11px]">
+                            Jika disimpan sekarang, butir soal yang masih kosong akan diabaikan dan urutan nomor soal akan otomatis disesuaikan secara berurutan untuk siswa.
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Footer Actions -->
+            <div class="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row items-center justify-end gap-2.5">
+                <button 
+                    type="button" 
+                    @click="closeUnfilledDialogAndNavigate()" 
+                    class="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
+                >
+                    <span>← Batal &amp; Lengkapi Soal</span>
+                </button>
+                <button 
+                    type="button" 
+                    @click="confirmSaveFilledOnly()" 
+                    class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-black text-xs transition shadow-md shadow-amber-500/25 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                    <span>💾 Ya, Simpan <span x-text="unfilledDialog.filledCount"></span> Soal Saja</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- 9. MODAL POPUP: GENERAL NOTICE / ALERT (PENGGANTI ALERT BROWSER)          -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="appNotice.show" 
+        x-cloak
+        class="fixed inset-0 z-[110] bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4"
+        x-transition:enter="ease-out duration-300"
+        x-transition:enter-start="opacity-0 scale-95"
+        x-transition:enter-end="opacity-100 scale-100"
+        x-transition:leave="ease-in duration-200"
+        x-transition:leave-start="opacity-100 scale-100"
+        x-transition:leave-end="opacity-0 scale-95"
+    >
+        <div 
+            @click.away="closeNotice()" 
+            class="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden text-left relative p-6 space-y-4"
+        >
+            <div class="flex items-start gap-4">
+                <div 
+                    class="w-12 h-12 rounded-2xl flex items-center justify-center font-black text-2xl shrink-0 ring-4 shadow-sm"
+                    :class="{
+                        'bg-amber-100 text-amber-700 ring-amber-50': appNotice.type === 'warning',
+                        'bg-rose-100 text-rose-700 ring-rose-50': appNotice.type === 'error',
+                        'bg-emerald-100 text-emerald-700 ring-emerald-50': appNotice.type === 'success',
+                        'bg-blue-100 text-blue-700 ring-blue-50': appNotice.type === 'info'
+                    }"
+                >
+                    <span x-text="appNotice.type === 'warning' ? '⚠️' : (appNotice.type === 'error' ? '❌' : (appNotice.type === 'success' ? '✅' : 'ℹ️'))"></span>
+                </div>
+                <div class="flex-1 min-w-0">
+                    <h3 class="text-base font-black text-slate-900 tracking-tight" x-text="appNotice.title"></h3>
+                    <p class="text-xs text-slate-600 mt-1.5 leading-relaxed" x-text="appNotice.message"></p>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-end pt-2">
+                <button 
+                    type="button" 
+                    @click="closeNotice()" 
+                    class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#173F70] hover:bg-[#0D2545] text-white font-black text-xs transition shadow-md shadow-[#173F70]/20 cursor-pointer"
+                    x-text="appNotice.confirmText || 'Mengerti'"
+                >
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- 10. MODAL POPUP: GENERAL CONFIRMATION (PENGGANTI CONFIRM BROWSER)         -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="appConfirm.show" 
+        x-cloak
+        class="fixed inset-0 z-[110] bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4"
+        x-transition:enter="ease-out duration-300"
+        x-transition:enter-start="opacity-0 scale-95"
+        x-transition:enter-end="opacity-100 scale-100"
+        x-transition:leave="ease-in duration-200"
+        x-transition:leave-start="opacity-100 scale-100"
+        x-transition:leave-end="opacity-0 scale-95"
+    >
+        <div 
+            @click.away="handleConfirm(false)" 
+            class="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden text-left relative p-6 space-y-4"
+        >
+            <div class="flex items-start gap-4">
+                <div 
+                    class="w-12 h-12 rounded-2xl flex items-center justify-center font-black text-2xl shrink-0 ring-4 shadow-sm"
+                    :class="{
+                        'bg-rose-100 text-rose-700 ring-rose-50': appConfirm.type === 'danger',
+                        'bg-amber-100 text-amber-700 ring-amber-50': appConfirm.type === 'warning',
+                        'bg-blue-100 text-blue-700 ring-blue-50': appConfirm.type === 'info'
+                    }"
+                >
+                    <span x-text="appConfirm.type === 'danger' ? '🗑️' : (appConfirm.type === 'info' ? '💡' : '⚠️')"></span>
+                </div>
+                <div class="flex-1 min-w-0">
+                    <h3 class="text-base font-black text-slate-900 tracking-tight" x-text="appConfirm.title"></h3>
+                    <p class="text-xs text-slate-600 mt-1.5 leading-relaxed" x-text="appConfirm.message"></p>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-end gap-2.5 pt-2">
+                <button 
+                    type="button" 
+                    @click="handleConfirm(false)" 
+                    class="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs transition cursor-pointer"
+                    x-text="appConfirm.cancelText || 'Batal'"
+                >
+                </button>
+                <button 
+                    type="button" 
+                    @click="handleConfirm(true)" 
+                    class="px-5 py-2.5 rounded-xl font-black text-xs transition shadow-md cursor-pointer"
+                    :class="appConfirm.type === 'danger' ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-rose-600/25' : 'bg-[#173F70] hover:bg-[#0D2545] text-[#E9B65F] shadow-[#173F70]/25'"
+                    x-text="appConfirm.confirmText || 'Ya, Lanjutkan'"
+                >
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- 11. TOAST NOTIFICATION: FLOATING POPUP TOP-RIGHT                          -->
+    <!-- ========================================================================= -->
+    <div 
+        x-show="toast.show" 
+        x-cloak
+        x-transition:enter="transform ease-out duration-300 transition"
+        x-transition:enter-start="translate-y-[-20px] opacity-0"
+        x-transition:enter-end="translate-y-0 opacity-100"
+        x-transition:leave="transition ease-in duration-200"
+        x-transition:leave-start="opacity-100"
+        x-transition:leave-end="opacity-0"
+        class="fixed top-5 right-5 z-[130] max-w-sm w-full pointer-events-auto"
+    >
+        <div 
+            class="flex items-center gap-3 p-4 rounded-2xl shadow-xl border backdrop-blur-md"
+            :class="{
+                'bg-emerald-950/90 text-emerald-100 border-emerald-500/30': toast.type === 'success',
+                'bg-rose-950/90 text-rose-100 border-rose-500/30': toast.type === 'error',
+                'bg-amber-950/90 text-amber-100 border-amber-500/30': toast.type === 'warning',
+                'bg-slate-900/90 text-slate-100 border-slate-700/50': toast.type === 'info'
+            }"
+        >
+            <div class="text-lg shrink-0">
+                <span x-show="toast.type === 'success'">✅</span>
+                <span x-show="toast.type === 'error'">❌</span>
+                <span x-show="toast.type === 'warning'">⚠️</span>
+                <span x-show="toast.type === 'info'">💡</span>
+            </div>
+            <div class="flex-1 text-xs font-semibold" x-text="toast.message"></div>
+            <button 
+                type="button" 
+                @click="toast.show = false" 
+                class="w-6 h-6 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-xs font-bold transition cursor-pointer"
+            >
+                ✕
+            </button>
         </div>
     </div>
 

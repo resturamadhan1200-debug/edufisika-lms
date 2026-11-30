@@ -14,16 +14,29 @@ class PhysicsModule extends Model
     protected $fillable = [
         'title',
         'slug',
+        'shelf',
+        'type',
         'category',
         'grade_level',
         'summary',
+        'cp',
+        'tp',
+        'pretest_questions',
+        'posttest_questions',
         'formula_highlight',
         'video_url',
+        'phet_url',
         'file_path',
         'duration_minutes',
         'order',
         'is_published',
         'created_by',
+    ];
+
+    protected $casts = [
+        'pretest_questions' => 'array',
+        'posttest_questions' => 'array',
+        'is_published' => 'boolean',
     ];
 
     protected static function boot()
