@@ -1,0 +1,2 @@
+rootProject.name = "EDUfisikaLMS"
+include ':app'

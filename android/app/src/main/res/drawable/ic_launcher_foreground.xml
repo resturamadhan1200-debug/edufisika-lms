@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Atom Ring 1 (Gold) -->
+    <path
+        android:strokeColor="#E9B65F"
+        android:strokeWidth="3.5"
+        android:pathData="M30,54 A24,12 0 1,0 78,54 A24,12 0 1,0 30,54" />
+    <!-- Atom Ring 2 (Sky Blue) -->
+    <path
+        android:strokeColor="#78A9DF"
+        android:strokeWidth="3.5"
+        android:pathData="M37,37 A24,12 45 1,0 71,71 A24,12 45 1,0 37,37" />
+    <!-- Atom Ring 3 (Sky Blue rotated) -->
+    <path
+        android:strokeColor="#78A9DF"
+        android:strokeWidth="3.5"
+        android:pathData="M71,37 A24,12 135 1,0 37,71 A24,12 135 1,0 71,37" />
+    <!-- Core Nucleus (Gold) -->
+    <path
+        android:fillColor="#E9B65F"
+        android:pathData="M54,54m-6,0a6,6 0 1,0 12,0a6,6 0 1,0 -12,0" />
+</vector>
