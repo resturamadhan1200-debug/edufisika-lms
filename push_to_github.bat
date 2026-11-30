@@ -14,22 +14,26 @@ echo =====================================================================
 echo.
 
 "%~dp0.git_bin\cmd\git.exe" add -A
-"%~dp0.git_bin\cmd\git.exe" commit -m "update: sinkronisasi rak modul guru & siswa serta 14 modul fisika lengkap"
+"%~dp0.git_bin\cmd\git.exe" commit -m "feat: complete EDUfisika LMS platform - all modules, AI studio, virtual lab, item analysis, live sessions, and modern dialogs"
+"%~dp0.git_bin\cmd\git.exe" branch -M main
 "%~dp0.git_bin\cmd\git.exe" push -u origin main
 
 echo.
 if %ERRORLEVEL% EQU 0 (
     color 0A
     echo =====================================================================
-    echo   BERHASIL! Proyek EDUfisika telah terunggah ke GitHub!
-    echo   Buka link: https://github.com/resturamadhan1200-debug/edufisika-lms
+    echo   BERHASIL! Seluruh proyek EDUfisika telah terunggah ke GitHub!
+    echo   Lihat repositori Anda di:
+    echo   https://github.com/resturamadhan1200-debug/edufisika-lms
     echo =====================================================================
 ) else (
     color 0C
     echo =====================================================================
-    echo   Gagal mengunggah. Pastikan:
-    echo   1. Anda sudah membuat repo 'edufisika-lms' di https://github.com/new
-    echo   2. Akun GitHub Anda (resturamadhan1200-debug) sudah terverifikasi.
+    echo   Catatan jika push gagal:
+    echo   1. Pastikan Anda sudah membuat repositori 'edufisika-lms' di:
+    echo      https://github.com/new
+    echo      (Pilih Public atau Private, biarkan kosong tanpa README)
+    echo   2. Login akun GitHub Anda (resturamadhan1200-debug) jika diminta di browser.
     echo =====================================================================
 )
 
